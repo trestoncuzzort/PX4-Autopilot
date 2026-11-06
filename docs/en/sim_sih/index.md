@@ -17,7 +17,8 @@ SIH runs as a PX4 module that replaces real sensor and actuator hardware with a 
 It provides simulated IMU, GPS, barometer, magnetometer, airspeed, distance sensor, and optical flow data via uORB, and reads actuator outputs to update the vehicle state at each timestep.
 The distance sensor and the downward facing [optical flow sensor](#optical-flow) let you exercise flow aided navigation without a rendered camera image.
 
-The simulation runs in lockstep with PX4, ensuring deterministic and reproducible results.
+In SITL, lockstep coordinates simulation time with PX4's work queues.
+Identical closed-loop results also depend on random-number state, external inputs, and scheduling; lockstep alone does not guarantee them.
 It also integrates seamlessly with ROS 2 with no additional configuration (see [ROS 2 Integration](#ros-2-integration) below).
 
 Two modes are supported:
@@ -151,9 +152,21 @@ It also runs work one item at a time that a flight controller would run by prior
 It does not model flight hardware scheduling, so do not use it to evaluate timing.
 The setting applies only to lockstep simulation and is off unless the value is exactly `1`.
 
+The two batch settings can be combined:
+
+```sh
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_SINGLE=1 PX4_SIM_SPEED_FACTOR=10 make px4_sitl_sih sihsim_quadx
+```
+
+To check this configuration with the [MAVSDK integration tests](../test_and_ci/integration_testing_mavsdk.md):
+
+```sh
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_SINGLE=1 test/mavsdk_tests/mavsdk_test_runner.py test/mavsdk_tests/configs/sih-sitl.json --speed-factor 10 --build-dir build/px4_sitl_sih
+```
+
 #### Wind Simulation
 
-SIH supports setting a wind velocity with the PX4 parameters [`SIH_WIND_N`](../advanced_config/parameter_reference.md#SIH_WIND_E) and [`SIH_WIND_E`](../advanced_config/parameter_reference.md#SIH_WIND_E) [m/s]. The parameters can also be changed during flight to simulate changing wind.
+SIH supports setting a wind velocity with the PX4 parameters [`SIH_WIND_N`](../advanced_config/parameter_reference.md#SIH_WIND_N) and [`SIH_WIND_E`](../advanced_config/parameter_reference.md#SIH_WIND_E) [m/s]. The parameters can also be changed during flight to simulate changing wind.
 
 #### IMU Noise and Bias
 
