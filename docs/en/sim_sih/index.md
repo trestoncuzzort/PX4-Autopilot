@@ -123,8 +123,9 @@ The speed factor is a requested pacing limit.
 Invalid speed factors produce a warning and use normal speed (`1`).
 The achieved rate depends on the host, active modules, and logging load.
 Increasing it does not change the physics timestep or guarantee that the host reaches the requested rate.
-External clients still run on wall time, while PX4 mission-transfer timeouts use simulation time.
-If mission uploads time out at high speed factors, reduce the requested speed.
+A requested speed below what the host can reach is held to that speed, and the `simulator_sih status` command reports the speed achieved.
+MAVLink clients run in host time, so PX4 counts its mission, FTP and command retry deadlines in host time too.
+Telemetry stream rates stay in simulated time, so at high speed a client receives far more messages per host second, up to one per stream on each pass of the MAVLink main loop.
 
 Simulated time keeps advancing when a sensor fails, a controller stops or a parameter save fails.
 The dataman client's request timeouts count host time, so a fast simulation on a busy host does not lose its geofence or mission at boot.
