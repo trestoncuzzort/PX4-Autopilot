@@ -120,10 +120,15 @@ PX4_SIM_SPEED_FACTOR=10 make px4_sitl_sih sihsim_quadx
 ```
 
 The speed factor is a requested pacing limit.
+Invalid speed factors produce a warning and use normal speed (`1`).
 The achieved rate depends on the host, active modules, and logging load.
 Increasing it does not change the physics timestep or guarantee that the host reaches the requested rate.
 External clients still run on wall time, while PX4 mission-transfer timeouts use simulation time.
 If mission uploads time out at high speed factors, reduce the requested speed.
+
+Simulated time keeps advancing when a sensor fails, a controller stops or a parameter save fails.
+The dataman client's request timeouts count host time, so a fast simulation on a busy host does not lose its geofence or mission at boot.
+The SIH test configuration includes clock-progress checks for repeated accelerometer and gyroscope failures, a stopped rate controller, and failed parameter autosaves.
 
 #### Offboard-Only MAVLink Links
 
