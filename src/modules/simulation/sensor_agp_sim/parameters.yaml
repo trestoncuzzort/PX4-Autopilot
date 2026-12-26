@@ -28,3 +28,21 @@ parameters:
       default: 0
       min: 0
       max: 3
+    SIM_AGP_NOISE_H:
+      description:
+        short: AGP horizontal position noise standard deviation
+        long: Applied to north and east. Set to 0 to disable.
+      type: float
+      default: 2.0
+      unit: m
+      min: 0.0
+      decimal: 2
+    SIM_AGP_NOISE_V:
+      description:
+        short: AGP altitude noise standard deviation
+        long: Set to 0 to disable.
+      type: float
+      default: 0.5
+      unit: m
+      min: 0.0
+      decimal: 2

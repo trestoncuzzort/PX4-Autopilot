@@ -33,7 +33,7 @@
 
 #pragma once
 
-#include <mathlib/math/WhiteGaussianNoise.hpp>
+#include <modules/simulation/SensorNoise.hpp>
 #include <lib/failure_injection/FailureInjection.hpp>
 #include <lib/perf/perf_counter.h>
 #include <px4_platform_common/defines.h>
@@ -78,6 +78,8 @@ private:
 
 	failure_injection::Config _failure_config;
 
+	simulation::SensorNoise _noise{simulation::NoiseStream::Barometer};
+
 	bool _baro_blocked{false};
 	bool _baro_stuck{false};
 	float _baro_drift_pa_per_sec{0.0};
@@ -93,6 +95,7 @@ private:
 
 	DEFINE_PARAMETERS(
 		(ParamFloat<px4::params::SIM_BARO_OFF_P>) _param_sim_baro_off_p,
-		(ParamFloat<px4::params::SIM_BARO_OFF_T>) _param_sim_baro_off_t
+		(ParamFloat<px4::params::SIM_BARO_OFF_T>) _param_sim_baro_off_t,
+		(ParamFloat<px4::params::SIM_BARO_NOISE>) _param_sim_baro_noise
 	)
 };

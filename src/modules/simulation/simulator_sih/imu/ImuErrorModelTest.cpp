@@ -96,6 +96,7 @@ TEST_F(ImuErrorModelTest, BiasStatisticsIndependentOfSampleTime)
 			std::vector<Vector3f> start(models);
 
 			for (int m = 0; m < models; m++) {
+				model[m].seed(1234, 2 * m); // each model its own streams, or all would draw the same bias
 				model[m].configure(0.f, bias_std, tau);
 				start[m] = model[m].bias();
 			}
@@ -145,4 +146,47 @@ TEST_F(ImuErrorModelTest, BiasFollowsStandardDeviationChanges)
 
 	model.configure(0.f, 0.f, 100.f);
 	EXPECT_EQ(model.bias(), Vector3f());
+}
+
+TEST_F(ImuErrorModelTest, SeedAndStreamDefineTheSequence)
+{
+	ImuErrorModel reference;
+	ImuErrorModel same;
+	ImuErrorModel other_stream;
+	ImuErrorModel other_seed;
+	reference.seed(42, 8);
+	same.seed(42, 8);
+	other_stream.seed(42, 10);
+	other_seed.seed(43, 8);
+
+	for (ImuErrorModel *model : {&reference, &same, &other_stream, &other_seed}) {
+		model->configure(0.007f, 0.03f, 300.f);
+	}
+
+	for (int i = 0; i < 1000; i++) {
+		// the process wide rand() has no part in it
+		rand();
+		const Vector3f error = reference.sample(0.004f);
+		EXPECT_EQ(same.sample(0.004f), error);
+		EXPECT_NE(other_stream.sample(0.004f), error);
+		EXPECT_NE(other_seed.sample(0.004f), error);
+	}
+}
+
+TEST_F(ImuErrorModelTest, BiasDoesNotMoveTheWhiteNoise)
+{
+	// the bias has a stream of its own: switching it on leaves the white noise samples as they were
+	ImuErrorModel without_bias;
+	ImuErrorModel with_bias;
+	without_bias.seed(42, 8);
+	with_bias.seed(42, 8);
+	without_bias.configure(0.007f, 0.f, 300.f);
+	with_bias.configure(0.007f, 0.03f, 300.f);
+
+	for (int i = 0; i < 1000; i++) {
+		const Vector3f noise = without_bias.sample(0.004f);
+		const Vector3f noise_and_bias = with_bias.sample(0.004f);
+		EXPECT_GT(with_bias.bias().norm(), 0.f);
+		EXPECT_LT((noise_and_bias - with_bias.bias() - noise).norm(), 1e-6f);
+	}
 }

@@ -48,7 +48,7 @@ where `w[k]` is a zero-mean, unit-variance Gaussian sample.
 Because the step is exact for any `dt`, the bias keeps the standard deviation `sigma_b` and the autocorrelation `exp(-|Δt| / tau)` at any loop rate, also with irregular time steps.
 
 The bias is drawn from its steady-state distribution when the simulation starts, so it also acts as a turn-on bias.
-The random number generator has a fixed seed, so runs are repeatable.
+Each accelerometer and each gyroscope draws its noise and its bias from random streams of its own, which start from the seed [SIM_NOISE_SEED](../advanced_config/parameter_reference.md#SIM_NOISE_SEED), so the same seed repeats the errors of every IMU.
 
 ## Parameters
 
