@@ -54,7 +54,7 @@ int px4_sem_init(px4_sem_t *s, int pshared, unsigned value)
 {
 	// We do not used the process shared arg
 	(void)pshared;
-	s->value = value;
+	__atomic_store_n(&s->value, (int)value, __ATOMIC_SEQ_CST);
 	pthread_cond_init(&(s->wait), nullptr);
 	pthread_mutex_init(&(s->lock), nullptr);
 
@@ -75,17 +75,53 @@ int px4_sem_setprotocol(px4_sem_t *s, int protocol)
 	return 0;
 }
 
+// The counter is only ever changed with atomic operations, so that the two cases in which no
+// thread has to sleep or be woken need neither the mutex nor the condition variable:
+// - taking a semaphore whose count is positive (px4_sem_wait, px4_sem_trywait),
+// - posting a semaphore that nobody waits for (count not negative).
+// Everything else takes the mutex exactly as before. A waiter makes the count negative while it
+// holds the mutex and keeps the mutex until it sleeps in pthread_cond_wait, and a post that sees
+// a negative count takes the mutex before it signals, so no wake-up can be lost: the lock-free
+// post only succeeds while the count is not negative, which means no waiter has registered.
+static inline bool px4_sem_try_take(px4_sem_t *s)
+{
+	int value = __atomic_load_n(&s->value, __ATOMIC_RELAXED);
+
+	while (value > 0) {
+		if (__atomic_compare_exchange_n(&s->value, &value, value - 1, true, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+static inline bool px4_sem_try_give(px4_sem_t *s)
+{
+	int value = __atomic_load_n(&s->value, __ATOMIC_RELAXED);
+
+	while (value >= 0) {
+		if (__atomic_compare_exchange_n(&s->value, &value, value + 1, true, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 int px4_sem_wait(px4_sem_t *s)
 {
+	if (px4_sem_try_take(s)) {
+		return 0;
+	}
+
 	int ret = pthread_mutex_lock(&(s->lock));
 
 	if (ret) {
 		return ret;
 	}
 
-	s->value--;
-
-	if (s->value < 0) {
+	if (__atomic_sub_fetch(&s->value, 1, __ATOMIC_SEQ_CST) < 0) {
 		ret = pthread_cond_wait(&(s->wait), &(s->lock));
 
 	} else {
@@ -103,37 +139,30 @@ int px4_sem_wait(px4_sem_t *s)
 
 int px4_sem_trywait(px4_sem_t *s)
 {
-	int ret = pthread_mutex_lock(&(s->lock));
-
-	if (ret) {
-		return ret;
+	if (px4_sem_try_take(s)) {
+		return 0;
 	}
 
-	if (s->value <= 0) {
-		errno = EAGAIN;
-		ret = -1;
-
-	} else {
-		s->value--;
-	}
-
-	int mret = pthread_mutex_unlock(&(s->lock));
-
-	return (ret) ? ret : mret;
+	errno = EAGAIN;
+	return -1;
 }
 
 int px4_sem_timedwait(px4_sem_t *s, const struct timespec *abstime)
 {
+	if (px4_sem_try_take(s)) {
+		errno = 0;
+		return 0;
+	}
+
 	int ret = pthread_mutex_lock(&(s->lock));
 
 	if (ret) {
 		return ret;
 	}
 
-	s->value--;
 	errno = 0;
 
-	if (s->value < 0) {
+	if (__atomic_sub_fetch(&s->value, 1, __ATOMIC_SEQ_CST) < 0) {
 		ret = px4_pthread_cond_timedwait(&(s->wait), &(s->lock), abstime);
 
 	} else {
@@ -162,15 +191,17 @@ int px4_sem_timedwait(px4_sem_t *s, const struct timespec *abstime)
 
 int px4_sem_post(px4_sem_t *s)
 {
+	if (px4_sem_try_give(s)) {
+		return 0;
+	}
+
 	int ret = pthread_mutex_lock(&(s->lock));
 
 	if (ret) {
 		return ret;
 	}
 
-	s->value++;
-
-	if (s->value <= 0) {
+	if (__atomic_add_fetch(&s->value, 1, __ATOMIC_SEQ_CST) <= 0) {
 		ret = pthread_cond_signal(&(s->wait));
 
 	} else {
@@ -200,7 +231,7 @@ int px4_sem_getvalue(px4_sem_t *s, int *sval)
 		return ret;
 	}
 
-	*sval = s->value;
+	*sval = __atomic_load_n(&s->value, __ATOMIC_SEQ_CST);
 	ret = pthread_mutex_unlock(&(s->lock));
 
 	return ret;
