@@ -157,14 +157,6 @@ void Sih::run()
 }
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
-// Host time in microseconds. Monotonic, so that pacing does not follow changes to the wall clock.
-static uint64_t micros()
-{
-	struct timespec ts;
-	system_clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ts.tv_sec * ((uint64_t)1000000) + ts.tv_nsec / 1000;
-}
-
 void Sih::lockstep_loop()
 {
 	int rate = math::min(_param_imu_gyro_ratemax.get(), _param_imu_integ_rate.get());
@@ -203,7 +195,8 @@ void Sih::lockstep_loop()
 	PX4_INFO("Simulation loop with %d Hz (%d us sim time interval)", rate, sim_interval_us);
 	PX4_INFO("Simulation with %.1fx speedup. Loop with (%d us wall time interval)", (double)speed_factor, rt_interval_us);
 	uint64_t pre_compute_wall_time_us;
-	uint64_t next_step_wall_time_us = micros();
+	// Host time is monotonic, so pacing does not follow changes to the wall clock.
+	uint64_t next_step_wall_time_us = hrt_host_time();
 	uint64_t report_wall_time_us = 0;
 	uint64_t report_simulation_time_us = 0;
 
@@ -214,7 +207,7 @@ void Sih::lockstep_loop()
 	}
 
 	while (!should_exit()) {
-		pre_compute_wall_time_us = micros();
+		pre_compute_wall_time_us = hrt_host_time();
 		perf_count(_loop_interval_perf);
 
 		_current_simulation_time_us += sim_interval_us;
@@ -279,7 +272,7 @@ void Sih::lockstep_loop()
 		constexpr uint64_t max_catch_up_us = 10'000;
 		constexpr uint64_t min_sleep_us = 1000;
 		next_step_wall_time_us += step_wall_interval_us;
-		const uint64_t current_wall_time_us = micros();
+		const uint64_t current_wall_time_us = hrt_host_time();
 
 		if (current_wall_time_us > next_step_wall_time_us + max_catch_up_us) {
 			next_step_wall_time_us = current_wall_time_us;
