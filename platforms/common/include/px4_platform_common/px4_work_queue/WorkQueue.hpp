@@ -73,7 +73,8 @@ public:
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
 	// Stop the worker thread running work, so that the time master can run it instead with RunPending().
-	void HandOverToTimeMaster();
+	// The worker thread stays, and still ends the queue when it is asked to stop.
+	void HandOverToTimeMaster(pthread_t time_master);
 
 	// Run everything queued, on the calling thread, until the queue is empty.
 	void RunPending();

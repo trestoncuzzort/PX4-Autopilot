@@ -249,7 +249,7 @@ void WorkQueue::Run()
 }
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
-void WorkQueue::HandOverToTimeMaster()
+void WorkQueue::HandOverToTimeMaster(pthread_t time_master)
 {
 	work_lock();
 	_run_by_time_master.store(true);
@@ -264,7 +264,7 @@ void WorkQueue::HandOverToTimeMaster()
 
 	px4_lockstep_unregister_component(_lockstep_component);
 	_lockstep_component = -1;
-	_runner_tid = pthread_self();
+	_runner_tid = time_master;
 	work_unlock();
 }
 

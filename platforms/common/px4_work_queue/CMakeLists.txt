@@ -46,3 +46,7 @@ endif()
 target_compile_options(px4_work_queue PRIVATE ${MAX_CUSTOM_OPT_LEVEL})
 
 px4_add_functional_gtest(SRC WorkItemTest.cpp)
+
+if(ENABLE_LOCKSTEP_SCHEDULER)
+	px4_add_functional_gtest(SRC WorkQueueInlineTest.cpp)
+endif()
