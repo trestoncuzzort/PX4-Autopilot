@@ -91,5 +91,5 @@ private:
 	TimedWait *_timed_waits{nullptr}; ///< head of linked list
 	std::mutex _timed_waits_mutex;
 	std::mutex
-	_set_time_mutex; ///< serializes the selection and signal phases of set_absolute_time(), so that one call cannot remove an entry another still has selected. Waiters never take it.
+	_set_time_mutex; ///< serializes the selection and signal phases of set_absolute_time(), so that one call cannot remove an entry another still has selected. A waiter takes it only to leave the list, in remove(), never while it waits.
 };

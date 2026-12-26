@@ -385,7 +385,7 @@ TEST(LockstepScheduler, StackWaitsWithCompetingSignaler)
 	stop = true;
 	signaler.join();
 
-	// Each waiter's exit waits for the ticker to clear its entry from the scheduler, so time has to keep moving here.
+	// The ticker keeps running until the waiters have ended, so that their exit also races with the time master.
 	for (std::thread &waiter : waiters) {
 		waiter.join();
 	}
