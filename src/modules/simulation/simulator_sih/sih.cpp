@@ -49,6 +49,7 @@
 #include <drivers/drv_pwm_output.h>         // to get PWM flags
 #include <drivers/drv_sensor.h>             // to get the simulated sensor device types
 #include <lib/drivers/device/Device.hpp>
+#include <ctype.h>
 #include <limits.h>
 
 using namespace math;
@@ -180,6 +181,11 @@ void Sih::lockstep_loop()
 	if (speedup) {
 		char *end = nullptr;
 		const float requested = strtof(speedup, &end);
+
+		// atof() accepted a value followed by whitespace, for example from a quoted shell variable
+		while (isspace((unsigned char)*end)) {
+			++end;
+		}
 
 		if (end != speedup && *end == '\0' && PX4_ISFINITE(requested) && requested > 0.f
 		    && (double)roundf(sim_interval_us / requested) <= INT_MAX) {
