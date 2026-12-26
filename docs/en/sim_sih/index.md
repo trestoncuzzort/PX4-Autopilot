@@ -209,6 +209,11 @@ Each instance needs about 10 MB of memory, most of it shared with the other inst
 
 SIH supports setting a wind velocity with the PX4 parameters [`SIH_WIND_N`](../advanced_config/parameter_reference.md#SIH_WIND_N) and [`SIH_WIND_E`](../advanced_config/parameter_reference.md#SIH_WIND_E) [m/s]. The parameters can also be changed during flight to simulate changing wind.
 
+[`SIH_WIND_D`](../advanced_config/parameter_reference.md#SIH_WIND_D) adds a vertical component, positive for an updraft.
+[`SIH_WIND_TURB`](../advanced_config/parameter_reference.md#SIH_WIND_TURB) adds turbulence with that standard deviation [m/s] on each axis, and [`SIH_WIND_TC`](../advanced_config/parameter_reference.md#SIH_WIND_TC) sets its correlation time [s]: a smaller value is gustier.
+The turbulence is a first-order Gauss-Markov process, the same on all three axes, and not a Dryden or von Kármán spectrum.
+It is off by default, and draws from a random stream of its own (see [Sensor Noise](#sensor-noise)).
+
 #### IMU Noise and Bias
 
 SIH adds white noise and a slowly drifting bias to the simulated accelerometers and gyroscopes, independent of the simulation loop rate.

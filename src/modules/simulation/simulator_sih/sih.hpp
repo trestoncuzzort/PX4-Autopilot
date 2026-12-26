@@ -151,6 +151,7 @@ private:
 	simulation::SensorNoise _dist_snsr_noise_stream{simulation::NoiseStream::SihDistanceSensor};
 	simulation::SensorNoise _optical_flow_noise_stream{simulation::NoiseStream::SihOpticalFlow};
 	simulation::SensorNoise _ranging_beacon_noise_stream{simulation::NoiseStream::SihRangingBeacon};
+	simulation::SensorNoise _wind_noise_stream{simulation::NoiseStream::SihWindTurbulence};
 
 	// groundtruth
 	uORB::Publication<vehicle_angular_velocity_s> _angular_velocity_ground_truth_pub{ORB_ID(vehicle_angular_velocity_groundtruth)};
@@ -230,6 +231,9 @@ private:
 
 	// apply the equations of motion of a rigid body and integrate one step
 	void equations_of_motion(const float dt);
+
+	// propagate the wind turbulence by one step, nothing to do and no random samples drawn while it is disabled
+	void update_wind_turbulence(const float dt);
 
 	// reconstruct the noisy sensor signals
 	void reconstruct_sensors_signals(const hrt_abstime &time_now_us, const float dt);
@@ -327,7 +331,10 @@ private:
 	// Quantities in local navigation frame (NED, body-fixed)
 	matrix::Vector3f _v_N{};          // velocity [m/s]
 	matrix::Vector3f _v_N_dot{};      // time derivative of velocity [m/s^2]
-	matrix::Vector3f _v_wind_N{};     // wind velocity [m/s]
+	matrix::Vector3f _v_wind_N{};     // wind velocity, steady wind plus turbulence [m/s]
+	matrix::Vector3f _v_wind_steady_N{};     // SIH_WIND_N, SIH_WIND_E and SIH_WIND_D [m/s]
+	matrix::Vector3f _v_wind_turbulence_N{}; // [m/s]
+	float _wind_turbulence_std{0.f};         // the standard deviation _v_wind_turbulence_N is scaled to [m/s]
 	matrix::Vector3f _v_apparent_N{}; // vehicle velocity relative to the air [m/s]
 
 	// Quantities in Earth-centered-Earth-fixed coordinates
@@ -457,6 +464,9 @@ private:
 		(ParamInt<px4::params::SIH_IMU_COUNT>) _param_sih_imu_count,
 		(ParamFloat<px4::params::SIH_WIND_N>) _param_sih_wind_n,
 		(ParamFloat<px4::params::SIH_WIND_E>) _param_sih_wind_e,
+		(ParamFloat<px4::params::SIH_WIND_D>) _param_sih_wind_d,
+		(ParamFloat<px4::params::SIH_WIND_TURB>) _param_sih_wind_turb,
+		(ParamFloat<px4::params::SIH_WIND_TC>) _param_sih_wind_tc,
 		(ParamFloat<px4::params::SIH_PLAT_VN>) _param_sih_plat_vn,
 		(ParamFloat<px4::params::SIH_RNGBC_NOISE>) _param_sih_rngbc_noise,
 		(ParamFloat<px4::params::SIH_ARSP_NOISE>) _param_sih_arsp_noise
