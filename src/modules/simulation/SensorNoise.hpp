@@ -160,7 +160,9 @@ enum class NoiseStream : uint32_t {
 /** seed of this run for all the streams, read once by each stream at its construction */
 inline uint32_t noise_seed()
 {
-	// SIM_NOISE_SEED belongs to SIH, a build with sensor_*_sim modules but without SIH keeps this default
+	// SIM_NOISE_SEED is defined with the parameters of sensor_baro_sim, which SIH and the common simulation
+	// modules select in Kconfig. A build with other sensor_*_sim modules and without sensor_baro_sim has no
+	// such parameter and keeps this default.
 	int32_t seed = 1234;
 	const param_t handle = param_find("SIM_NOISE_SEED");
 
