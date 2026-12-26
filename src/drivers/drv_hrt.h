@@ -155,6 +155,25 @@ static inline void abstime_to_ts(struct timespec *ts, hrt_abstime abstime)
 }
 
 /**
+ * Get host time in [us], for a deadline shared with something that does not follow simulated time:
+ * a peer on a link, a thread that waits for a CPU, the pacing of a simulator.
+ *
+ * Under lockstep hrt_absolute_time() is simulated time, which can pass hundreds of times faster than
+ * host time, or stand still. This is the host's monotonic clock then, with another origin, so compare
+ * it only with itself. Without lockstep it is hrt_absolute_time().
+ */
+static inline hrt_abstime hrt_host_time(void)
+{
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	struct timespec ts;
+	system_clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts_to_abstime(&ts);
+#else
+	return hrt_absolute_time();
+#endif
+}
+
+/**
  * Compute the delta between a timestamp taken in the past
  * and now.
  *

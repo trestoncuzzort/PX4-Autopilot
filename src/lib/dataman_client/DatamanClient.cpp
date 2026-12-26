@@ -83,22 +83,6 @@ DatamanClient::~DatamanClient()
 	}
 }
 
-#if defined(ENABLE_LOCKSTEP_SCHEDULER)
-// The dataman server answers in host time, however fast simulated time runs. At a few hundred times
-// real time a simulated second is a few milliseconds, which its thread can spend waiting for a CPU.
-static hrt_abstime sync_time()
-{
-	timespec ts {};
-	system_clock_gettime(CLOCK_MONOTONIC, &ts);
-	return ts_to_abstime(&ts);
-}
-#else
-static hrt_abstime sync_time()
-{
-	return hrt_absolute_time();
-}
-#endif
-
 bool DatamanClient::syncHandler(const dataman_request_s &request, dataman_response_s &response,
 				const hrt_abstime &start_time, hrt_abstime timeout)
 {
@@ -109,11 +93,13 @@ bool DatamanClient::syncHandler(const dataman_request_s &request, dataman_respon
 	// took it says nothing about how long the server has had: at high speed one preemption before this
 	// point would use up the whole timeout.
 	(void)start_time;
-	const hrt_abstime sync_start = sync_time();
+	// The dataman server answers in host time, however fast simulated time runs. At a few hundred times
+	// real time a simulated second is a few milliseconds, which its thread can spend waiting for a CPU.
+	const hrt_abstime sync_start = hrt_host_time();
 #else
 	const hrt_abstime sync_start = start_time;
 #endif
-	hrt_abstime time_elapsed = sync_time() - sync_start;
+	hrt_abstime time_elapsed = hrt_host_time() - sync_start;
 	perf_begin(_sync_perf);
 	clearPendingResponse();
 
@@ -161,7 +147,7 @@ bool DatamanClient::syncHandler(const dataman_request_s &request, dataman_respon
 			}
 		}
 
-		time_elapsed = sync_time() - sync_start;
+		time_elapsed = hrt_host_time() - sync_start;
 	}
 
 	perf_end(_sync_perf);
