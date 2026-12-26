@@ -160,6 +160,10 @@ protected:
 		printf("}},\n%s: state hash %016" PRIx64 "\n", expected.name, hash);
 	}
 
+	// these read the simulator's private state, which only the fixture itself may do
+	void check_wind_without_turbulence();
+	void check_wind_turbulence();
+
 private:
 	static void check(const Sih &sih, const Checkpoint &expected, const char *name, int step)
 	{
@@ -382,6 +386,104 @@ TEST_F(SihPhysicsTest, SensorStreamsStartFromNoiseSeed)
 	}
 
 	EXPECT_TRUE(differs); // another sensor, another sequence
+}
+
+void SihPhysicsTest::check_wind_without_turbulence()
+{
+	param_reset_all();
+	set_param("SIH_WIND_N", 3.f);
+	set_param("SIH_WIND_D", 1.f);
+	Sih::_terrain = new Terrain{};
+	Sih sih;
+	sih.updateParams();
+	sih._vehicle = Sih::VehicleType::Quadcopter;
+	sih.parameters_updated();
+
+	for (int step = 0; step < 1000; step++) {
+		sih.generate_force_and_torques(kDt);
+		sih.equations_of_motion(kDt);
+		EXPECT_EQ(sih._v_wind_N, matrix::Vector3f(3.f, 0.f, 1.f));
+	}
+
+	// the stream is still at its start
+	simulation::SensorNoise untouched{simulation::NoiseStream::SihWindTurbulence};
+	EXPECT_EQ(sih._wind_noise_stream.sample(), untouched.sample());
+
+	// an updraft lifts the vehicle off the ground
+	set_param("SIH_WIND_D", 40.f);
+	sih.updateParams();
+	sih.parameters_updated();
+
+	for (int step = 0; step < 250; step++) {
+		sih.generate_force_and_torques(kDt);
+		sih.equations_of_motion(kDt);
+	}
+
+	EXPECT_LT(sih._lpos(2), -0.1f);
+}
+
+void SihPhysicsTest::check_wind_turbulence()
+{
+	param_reset_all();
+	set_param("SIH_WIND_N", 3.f);
+	set_param("SIH_WIND_D", 1.f);
+	set_param("SIH_WIND_TURB", 2.f);
+	set_param("SIH_WIND_TC", 2.f);
+	Sih::_terrain = new Terrain{};
+	Sih sih;
+	sih.updateParams();
+	sih._vehicle = Sih::VehicleType::Quadcopter;
+	sih.parameters_updated();
+
+	constexpr int steps = 200000;
+	double north = 0.0;
+	double down = 0.0;
+	double square = 0.0;
+	double lag = 0.0;
+	double previous = 0.0;
+
+	for (int step = 0; step < steps; step++) {
+		sih.equations_of_motion(kDt); // no forces: the vehicle stays on the ground, only the wind moves
+		const matrix::Vector3f wind = sih._v_apparent_N - sih._v_N;
+		north += (double)wind(0);
+		down += (double)wind(2);
+		const double east = (double)wind(1);
+		square += east * east;
+		lag += east * previous;
+		previous = east;
+	}
+
+	// 800 simulated seconds are 400 correlation times, so the mean is good to about 0.15 m/s and the
+	// standard deviation to about 5%
+	EXPECT_NEAR(north / steps, 3.0, 0.5);
+	EXPECT_NEAR(down / steps, 1.0, 0.5);
+	const double variance = square / steps;
+	EXPECT_NEAR(sqrt(variance), 2.0, 0.3);
+	EXPECT_NEAR(lag / steps / variance, exp(-(double)kDt / 2.0), 0.001);
+
+	// a changed standard deviation rescales the turbulence instead of drawing it again
+	const matrix::Vector3f turbulence = sih._v_wind_turbulence_N;
+	set_param("SIH_WIND_TURB", 1.f);
+	sih.updateParams();
+	sih.parameters_updated();
+	EXPECT_LT((sih._v_wind_turbulence_N - 0.5f * turbulence).norm(), 1e-5f);
+
+	// and setting it to zero leaves the steady wind alone
+	set_param("SIH_WIND_TURB", 0.f);
+	sih.updateParams();
+	sih.parameters_updated();
+	sih.equations_of_motion(kDt);
+	EXPECT_EQ(sih._v_wind_N, matrix::Vector3f(3.f, 0.f, 1.f));
+}
+
+TEST_F(SihPhysicsTest, WindTurbulenceOffDrawsNoSamples)
+{
+	check_wind_without_turbulence();
+}
+
+TEST_F(SihPhysicsTest, WindTurbulenceHasConfiguredSizeAndCorrelation)
+{
+	check_wind_turbulence();
 }
 
 #if defined(CONFIG_CONTROL_ALLOCATOR_THRUST_VECTORING)

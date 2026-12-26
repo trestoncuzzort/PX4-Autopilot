@@ -470,7 +470,27 @@ void Sih::parameters_updated()
 
 	_T_TAU = _param_sih_t_tau.get();
 
-	_v_wind_N = Vector3f(_param_sih_wind_n.get(), _param_sih_wind_e.get(), 0.f);
+	_v_wind_steady_N = Vector3f(_param_sih_wind_n.get(), _param_sih_wind_e.get(), _param_sih_wind_d.get());
+
+	// keep the turbulence at its steady-state distribution when its standard deviation changes
+	const float turbulence_std = math::max(_param_sih_wind_turb.get(), 0.f);
+
+	if (turbulence_std <= 0.f) {
+		_v_wind_turbulence_N.zero();
+		_v_wind_N = _v_wind_steady_N;
+
+	} else {
+		if (_wind_turbulence_std <= 0.f) {
+			_v_wind_turbulence_N = _wind_noise_stream.vector(turbulence_std, turbulence_std, turbulence_std);
+
+		} else {
+			_v_wind_turbulence_N *= turbulence_std / _wind_turbulence_std;
+		}
+
+		_v_wind_N = _v_wind_steady_N + _v_wind_turbulence_N;
+	}
+
+	_wind_turbulence_std = turbulence_std;
 
 	for (uint8_t i = 0; i < _imu_count; i++) {
 		_imu[i]->update_parameters();
@@ -957,6 +977,7 @@ void Sih::equations_of_motion(const float dt)
 		_w_B.setZero();
 	}
 
+	update_wind_turbulence(dt);
 	ecefToNed();
 
 	// ground below the new position, for the next contact check and the sensors
@@ -978,6 +999,22 @@ void Sih::equations_of_motion(const float dt)
 
 	_lpos_ref.project(_lla.latitude_deg(), _lla.longitude_deg(), _lpos(0), _lpos(1));
 	_lpos(2) = -(_lla.altitude() - _lpos_ref_alt);
+}
+
+void Sih::update_wind_turbulence(const float dt)
+{
+	if (_wind_turbulence_std <= 0.f) {
+		return;
+	}
+
+	// first-order Gauss-Markov process on each axis, with the exact solution of the continuous process so
+	// that its standard deviation and correlation time do not depend on dt
+	const float x = dt / math::constrain(_param_sih_wind_tc.get(), 0.1f, 100.f);
+	const float phi = expf(-x);
+	const float drive_std = _wind_turbulence_std * sqrtf(math::max(-expm1f(-2.f * x), 0.f));
+
+	_v_wind_turbulence_N = phi * _v_wind_turbulence_N + _wind_noise_stream.vector(drive_std, drive_std, drive_std);
+	_v_wind_N = _v_wind_steady_N + _v_wind_turbulence_N;
 }
 
 #if defined(__PX4_POSIX)
