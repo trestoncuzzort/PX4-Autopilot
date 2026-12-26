@@ -79,12 +79,13 @@ public:
 	void RunPending();
 #endif // ENABLE_LOCKSTEP_SCHEDULER
 
-	// Thread id of the worker that executes Run(). Captured once on the
-	// worker thread itself (WorkQueue is constructed on its own worker).
+	// Thread id of the thread that runs the items: the worker, which captures
+	// it on itself (WorkQueue is constructed on its own worker), or under
+	// lockstep the time master after HandOverToTimeMaster().
 	// Used by WorkItem::Deinit to avoid self-wait when called from inside Run().
 	pthread_t runner_tid() const { return _runner_tid; }
 
-	// True while the worker is inside item->Run(). Used by WorkItem::Deinit
+	// True while that thread is inside item->Run(). Used by WorkItem::Deinit
 	// to wait out an in-flight Run() before the item's memory can be reused.
 	bool is_running(const WorkItem *item) const { return _running_item.load() == item; }
 

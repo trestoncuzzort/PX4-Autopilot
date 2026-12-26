@@ -140,7 +140,9 @@ void WorkQueue::Add(WorkItem *item)
 
 	const bool run_by_time_master = _run_by_time_master.load();
 
-	// The time master runs this work itself before it can advance time, so there is nothing to wait for.
+	// The time master runs this work itself, so no component holds time back for it. Work that its own step
+	// queues runs before time advances. Work queued from another thread after that step's RunPending() runs
+	// in the next step, after time has advanced.
 	if (_lockstep_component == -1 && !run_by_time_master) {
 		_lockstep_component = px4_lockstep_register_component();
 	}
