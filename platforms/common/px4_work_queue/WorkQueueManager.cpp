@@ -128,7 +128,11 @@ WorkQueueFindOrCreate(const wq_config_t &new_wq)
 		while (wq == nullptr && t < 10_s) {
 			// Wait up to 10 seconds, checking every 1 ms
 			t += 1_ms;
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
 			system_usleep(1_ms); // lockstep time can stand still until this thread goes on
+#else
+			px4_usleep(1_ms);
+#endif
 
 			wq = FindWorkQueueByName(new_wq.name);
 		}
