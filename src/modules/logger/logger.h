@@ -249,6 +249,14 @@ private:
 	/** check if mavlink logging can be started */
 	bool can_start_mavlink_log() const
 	{
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+		// A pass on the time master's thread must not wait for the MAVLink receiver: no streaming in that mode
+		if (_run_as_work_item) {
+			return false;
+		}
+
+#endif
 		return !_writer.is_started(LogType::Full, LogWriter::BackendMavlink)
 		       && (_writer.backend() & LogWriter::BackendMavlink) != 0;
 	}
@@ -412,6 +420,8 @@ private:
 	hrt_abstime					_logger_status_last {0};
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
 	LoggerPollSubscription				*_lockstep_subscription {nullptr};
+	bool						_run_as_work_item {false}; ///< PX4_SIM_WQ_INLINE=1: passes run as a work item
+	bool						_writer_stalled {false}; ///< the writer took nothing for 2 s: drop again instead of waiting
 #endif
 
 	size_t						_max_log_file_size {0}; ///< max log file size in bytes (0 = unlimited)
