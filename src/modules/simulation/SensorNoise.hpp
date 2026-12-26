@@ -148,8 +148,8 @@ enum class NoiseStream : uint32_t {
 	SihWindTurbulence = 5,
 	Barometer = 6,
 	Magnetometer = 7,
-	GpsPosition = 8,
-	GpsVelocity = 9,
+	GnssPosition = 8,
+	GnssVelocity = 9,
 	AuxGlobalPosition = 10,
 	DifferentialPressure = 11,
 
