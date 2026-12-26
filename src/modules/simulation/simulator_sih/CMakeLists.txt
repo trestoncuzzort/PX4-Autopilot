@@ -79,6 +79,8 @@ if(${PX4_BOARD_VENDOR}_${PX4_BOARD_MODEL} STREQUAL "px4_sitl")
 
 		target_link_libraries(modules__simulation__simulator_sih PRIVATE sih_terrain)
 		target_compile_definitions(modules__simulation__simulator_sih PRIVATE SIH_TERRAIN_DEM)
+		# the physics test must see the same Terrain type as the module
+		set(SIH_TEST_COMPILE_FLAGS -DSIH_TERRAIN_DEM)
 
 		px4_add_unit_gtest(SRC terrain/TerrainDemTest.cpp
 			INCLUDES ${GEOTIFF_INCLUDE_DIR}
@@ -89,6 +91,11 @@ if(${PX4_BOARD_VENDOR}_${PX4_BOARD_MODEL} STREQUAL "px4_sitl")
 		message(STATUS "SIH terrain (DEM) support disabled: libtiff, libgeotiff or PROJ not found")
 	endif()
 endif()
+
+px4_add_functional_gtest(SRC SihPhysicsTest.cpp
+	COMPILE_FLAGS ${SIH_TEST_COMPILE_FLAGS}
+	LINKLIBS modules__simulation__simulator_sih lat_lon_alt
+)
 
 if(PX4_PLATFORM MATCHES "posix")
 	# create targets for sihsim
