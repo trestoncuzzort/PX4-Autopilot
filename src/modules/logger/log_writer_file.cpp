@@ -61,6 +61,18 @@ namespace logger
 {
 constexpr size_t LogWriterFile::_min_write_chunk;
 
+// A wait for the writer thread or the disk. Under lockstep it has to be in host time, like they are: the
+// logger holds the simulator's barrier while it writes, so simulated time cannot advance until it is done.
+// Builds without lockstep sleep with px4_usleep(), as before.
+static void wait_in_host_time(useconds_t usec)
+{
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	system_usleep(usec);
+#else
+	px4_usleep(usec);
+#endif
+}
+
 LogWriterFile::LogWriterFile(size_t buffer_size)
 	: _buffers{
 	//We always write larger chunks (orb messages) to the buffer, so the buffer
@@ -428,7 +440,7 @@ void LogWriterFile::run()
 					if (written < 0) {
 						// retry once
 						PX4_ERR("write failed errno:%i (%s), retrying", errno, strerror(errno));
-						system_usleep(10000); // 10 milliseconds, in host time like the disk it waits for
+						wait_in_host_time(10000); // 10 milliseconds, like the disk it waits for
 						written = buffer.write_to_file(read_ptr, available, call_fsync);
 					}
 
@@ -506,9 +518,6 @@ void LogWriterFile::run()
 int LogWriterFile::write_message(LogType type, void *ptr, size_t size, uint64_t dropout_start)
 {
 	if (_need_reliable_transfer) {
-		// The waits below are for the writer thread and the disk, both in host time. Under lockstep, sleeping
-		// in simulated time here can never return: the logger holds the simulator's barrier during this
-		// iteration, so the clock cannot advance until the logger has finished.
 		int ret;
 
 		// if there's a dropout, write it first (because we might split the message)
@@ -516,7 +525,7 @@ int LogWriterFile::write_message(LogType type, void *ptr, size_t size, uint64_t 
 			while ((ret = write(type, ptr, 0, dropout_start)) == -1) {
 				unlock();
 				notify();
-				system_usleep(3000);
+				wait_in_host_time(3000);
 				lock();
 			}
 		}
@@ -530,7 +539,7 @@ int LogWriterFile::write_message(LogType type, void *ptr, size_t size, uint64_t 
 			while ((ret = write(type, uptr, write_size, 0)) == -1) {
 				unlock();
 				notify();
-				system_usleep(3000);
+				wait_in_host_time(3000);
 				lock();
 			}
 
