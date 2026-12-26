@@ -89,8 +89,8 @@ void SensorGpsSim::Run()
 		_vehicle_global_position_sub.copy(&gpos);
 
 		// the scales apply to the output, so the correlated error keeps its state and its correlation time
-		const float pos_noise_scale = math::max(_param_sim_gps_p_noise.get(), 0.f);
-		const float vel_noise_scale = math::max(_param_sim_gps_v_noise.get(), 0.f);
+		const float pos_noise_scale = math::max(_param_sim_gnss_p_noise.get(), 0.f);
+		const float vel_noise_scale = math::max(_param_sim_gnss_v_noise.get(), 0.f);
 
 		// Correlated Markov process position noise (matching GZBridge model)
 		_gps_pos_noise_n = _pos_markov_time * _gps_pos_noise_n +
