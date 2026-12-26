@@ -177,6 +177,13 @@ int LockstepScheduler::cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *loc
 		// signaling. It still holds pointers to our possibly stack-local lock and cond, so we
 		// must not return yet, and it needs 'lock' to make progress. Sleep rather than spin: the
 		// time master can have a lower priority than this thread, and they can share a CPU.
+		//
+		// usleep() is a cancellation point. A thread cancelled here would unwind the frame that owns
+		// 'lock' and 'cond' while set_absolute_time() still uses them, so hold a cancellation back
+		// until the signal phase is done with this waiter. It then takes effect at the thread's next
+		// cancellation point, as it would have without this wait.
+		int cancel_state = PTHREAD_CANCEL_ENABLE;
+		pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
 		pthread_mutex_unlock(lock);
 
 		while (timed_wait.signal_pending) {
@@ -184,6 +191,7 @@ int LockstepScheduler::cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *loc
 		}
 
 		pthread_mutex_lock(lock);
+		pthread_setcancelstate(cancel_state, nullptr);
 	}
 
 	return result;
