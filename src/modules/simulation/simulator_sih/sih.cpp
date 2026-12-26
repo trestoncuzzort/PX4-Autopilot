@@ -242,7 +242,7 @@ void Sih::lockstep_loop()
 		// Simulated time over wall time across an interval, so that it includes what the sleeps really took.
 		constexpr uint64_t report_interval_us = 500'000;
 
-		if (pre_compute_wall_time_us - report_wall_time_us >= report_interval_us) {
+		if (pre_compute_wall_time_us >= report_wall_time_us + report_interval_us) {
 			if (report_wall_time_us != 0) {
 				_achieved_speedup = (float)(_current_simulation_time_us - report_simulation_time_us)
 						    / (float)(pre_compute_wall_time_us - report_wall_time_us);
