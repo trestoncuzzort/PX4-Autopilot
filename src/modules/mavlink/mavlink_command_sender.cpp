@@ -182,7 +182,7 @@ void MavlinkCommandSender::check_timeout(mavlink_channel_t channel)
 	_commands.reset_to_start();
 
 	while (command_item_s *item = _commands.get_next()) {
-		if ((mavlink_link_time() - item->last_time_sent_us) <= TIMEOUT_US) {
+		if (mavlink_link_time() <= item->last_time_sent_us + TIMEOUT_US) {
 			// We keep waiting for the timeout.
 			continue;
 		}

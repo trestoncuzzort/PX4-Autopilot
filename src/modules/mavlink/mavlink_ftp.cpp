@@ -1228,7 +1228,7 @@ MavlinkFTP::_copy_file(const char *src_path, const char *dst_path, size_t length
 
 void MavlinkFTP::send()
 {
-	if (_session_open() && ((mavlink_link_time() - _last_work_buffer_access) > 30_s)) {
+	if (_session_open() && (mavlink_link_time() > _last_work_buffer_access + 30_s)) {
 		_close_session();
 		PX4_WARN("Session was closed without activity");
 	}
