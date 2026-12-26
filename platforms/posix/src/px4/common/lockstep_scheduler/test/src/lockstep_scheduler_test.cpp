@@ -537,6 +537,125 @@ TEST(LockstepScheduler, SelectedWaiterWokenByOtherSignalerWaitsForSignalPhase)
 	pthread_cond_destroy(&second_cond);
 }
 
+namespace
+{
+struct CancelledWaiter {
+	LockstepScheduler *ls{nullptr};
+	uint64_t deadline{0};
+	pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+	std::atomic<bool> ready{false};
+	std::atomic<bool> returned{false};
+	std::atomic<bool> unwound{false};
+};
+
+void cancelled_waiter_unwound(void *arg)
+{
+	static_cast<CancelledWaiter *>(arg)->unwound = true;
+}
+
+// A plain function rather than a lambda in std::thread: cancellation unwinds the stack, and must not
+// meet a noexcept boundary on the way.
+void *cancelled_waiter_main(void *arg)
+{
+	CancelledWaiter *waiter = static_cast<CancelledWaiter *>(arg);
+	pthread_cleanup_push(cancelled_waiter_unwound, waiter);
+	pthread_mutex_lock(&waiter->lock);
+	waiter->ready = true;
+	waiter->ls->cond_timedwait(&waiter->cond, &waiter->lock, waiter->deadline);
+	waiter->returned = true;
+	pthread_mutex_unlock(&waiter->lock);
+	// Take the held-back cancellation here, not in a destructor at thread exit.
+	pthread_testcancel();
+	pthread_cleanup_pop(0);
+	return nullptr;
+}
+} // namespace
+
+// As above, but the second waiter is also cancelled while it waits for the time master. The wait is a sleep, which
+// is a cancellation point. The waiter must not unwind there: the time master still has to lock that waiter's lock.
+TEST(LockstepScheduler, SelectedWaiterIsNotCancelledDuringSignalPhase)
+{
+	LockstepScheduler ls;
+	ls.set_absolute_time(some_time_us);
+	const uint64_t deadline = some_time_us + 1000;
+
+	pthread_mutex_t first_lock = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t first_cond = PTHREAD_COND_INITIALIZER;
+	std::atomic<bool> first_ready{false};
+
+	std::thread first([&]() {
+		pthread_mutex_lock(&first_lock);
+		first_ready = true;
+		EXPECT_EQ(ls.cond_timedwait(&first_cond, &first_lock, deadline), ETIMEDOUT);
+		pthread_mutex_unlock(&first_lock);
+	});
+
+	while (!first_ready) { std::this_thread::yield(); }
+
+	// Taking the lock proves the first waiter is inside its wait. Keep holding it to stall the time master there.
+	pthread_mutex_lock(&first_lock);
+
+	CancelledWaiter second;
+	second.ls = &ls;
+	second.deadline = deadline;
+	pthread_t second_thread;
+	ASSERT_EQ(pthread_create(&second_thread, nullptr, cancelled_waiter_main, &second), 0);
+
+	while (!second.ready) { std::this_thread::yield(); }
+
+	pthread_mutex_lock(&second.lock);
+	pthread_mutex_unlock(&second.lock);
+
+	std::thread time_master([&]() { ls.set_absolute_time(deadline); });
+
+	const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+
+	while (LockstepSchedulerTestPeer::selected_waiters(ls) < 2 && std::chrono::steady_clock::now() < give_up) {
+		std::this_thread::yield();
+	}
+
+	EXPECT_EQ(LockstepSchedulerTestPeer::selected_waiters(ls), 2);
+
+	// Wake the second waiter into its wait for the time master, then cancel it there.
+	pthread_mutex_lock(&second.lock);
+	pthread_cond_broadcast(&second.cond);
+	pthread_mutex_unlock(&second.lock);
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	EXPECT_EQ(pthread_cancel(second_thread), 0);
+
+	// Long enough for a cancellation to take effect in the sleep. A correct waiter holds it back regardless of this time.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	EXPECT_FALSE(second.unwound);
+	EXPECT_FALSE(second.returned);
+
+	pthread_mutex_unlock(&first_lock);
+	time_master.join();
+
+	std::atomic<bool> joined{false};
+	std::thread cleaner([&]() {
+		uint64_t time_us = deadline;
+
+		while (!joined) {
+			ls.set_absolute_time(++time_us);
+			std::this_thread::yield();
+		}
+	});
+
+	first.join();
+	EXPECT_EQ(pthread_join(second_thread, nullptr), 0);
+	joined = true;
+	cleaner.join();
+
+	// The waiter got out of cond_timedwait() and released its lock before the cancellation acted.
+	EXPECT_TRUE(second.returned);
+	EXPECT_TRUE(second.unwound);
+	pthread_mutex_destroy(&first_lock);
+	pthread_cond_destroy(&first_cond);
+	pthread_mutex_destroy(&second.lock);
+	pthread_cond_destroy(&second.cond);
+}
+
 TEST(LockstepScheduler, All)
 {
 	for (unsigned iteration = 1; iteration <= 100; ++iteration) {
