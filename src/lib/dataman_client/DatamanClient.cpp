@@ -104,8 +104,15 @@ bool DatamanClient::syncHandler(const dataman_request_s &request, dataman_respon
 {
 	bool response_received = false;
 	int32_t ret = 0;
-	// start_time is when the caller made the request, a moment ago. Without lockstep this is start_time itself.
-	const hrt_abstime sync_start = sync_time() - hrt_elapsed_time(&start_time);
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	// Count from here. start_time is simulated time, and the simulated time that has passed since the caller
+	// took it says nothing about how long the server has had: at high speed one preemption before this
+	// point would use up the whole timeout.
+	(void)start_time;
+	const hrt_abstime sync_start = sync_time();
+#else
+	const hrt_abstime sync_start = start_time;
+#endif
 	hrt_abstime time_elapsed = sync_time() - sync_start;
 	perf_begin(_sync_perf);
 	clearPendingResponse();
