@@ -49,6 +49,12 @@
 #include <drivers/drv_pwm_output.h>         // to get PWM flags
 #include <drivers/drv_sensor.h>             // to get the simulated sensor device types
 #include <lib/drivers/device/Device.hpp>
+#include <ctype.h>
+#include <limits.h>
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+#include <px4_platform_common/px4_work_queue/WorkQueueManager.hpp>
+#endif
 
 using namespace math;
 using namespace matrix;
@@ -82,8 +88,6 @@ static constexpr hrt_abstime ORIENT_ALL_ROTATE = 10_s;	// then rotating for the 
 Sih::Sih() :
 	ModuleParams(nullptr)
 {
-	srand(1234); // initialize the random seed once before calling generate_wgn()
-
 	device::Device::DeviceId device_id{};
 	device_id.devid_s.bus_type = device::Device::DeviceBusType::DeviceBusType_SIMULATION;
 	device_id.devid_s.bus = 0;
@@ -153,12 +157,12 @@ void Sih::run()
 }
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
-// Get current timestamp in microseconds
+// Host time in microseconds. Monotonic, so that pacing does not follow changes to the wall clock.
 static uint64_t micros()
 {
-	struct timeval t;
-	gettimeofday(&t, nullptr);
-	return t.tv_sec * ((uint64_t)1000000) + t.tv_usec;
+	struct timespec ts;
+	system_clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * ((uint64_t)1000000) + ts.tv_nsec / 1000;
 }
 
 void Sih::lockstep_loop()
@@ -177,7 +181,21 @@ void Sih::lockstep_loop()
 	const char *speedup = getenv("PX4_SIM_SPEED_FACTOR");
 
 	if (speedup) {
-		speed_factor = atof(speedup);
+		char *end = nullptr;
+		const float requested = strtof(speedup, &end);
+
+		// atof() accepted a value followed by whitespace, for example from a quoted shell variable
+		while (isspace((unsigned char)*end)) {
+			++end;
+		}
+
+		if (end != speedup && *end == '\0' && PX4_ISFINITE(requested) && requested > 0.f
+		    && (double)roundf(sim_interval_us / requested) <= INT_MAX) {
+			speed_factor = requested;
+
+		} else {
+			PX4_WARN("Invalid PX4_SIM_SPEED_FACTOR '%s', using 1", speedup);
+		}
 	}
 
 	int rt_interval_us = int(roundf(sim_interval_us / speed_factor));
@@ -185,6 +203,15 @@ void Sih::lockstep_loop()
 	PX4_INFO("Simulation loop with %d Hz (%d us sim time interval)", rate, sim_interval_us);
 	PX4_INFO("Simulation with %.1fx speedup. Loop with (%d us wall time interval)", (double)speed_factor, rt_interval_us);
 	uint64_t pre_compute_wall_time_us;
+	uint64_t next_step_wall_time_us = micros();
+	uint64_t report_wall_time_us = 0;
+	uint64_t report_simulation_time_us = 0;
+
+	const bool run_work_inline = px4::WorkQueueInlineRequested() && px4::WorkQueueInlineStart();
+
+	if (run_work_inline) {
+		PX4_INFO("Running timers and work items on the simulator thread");
+	}
 
 	while (!should_exit()) {
 		pre_compute_wall_time_us = micros();
@@ -195,18 +222,23 @@ void Sih::lockstep_loop()
 		abstime_to_ts(&ts, _current_simulation_time_us);
 		px4_clock_settime(CLOCK_MONOTONIC, &ts);
 
+		if (run_work_inline) {
+			px4_lockstep_run_timers();
+		}
+
 		perf_begin(_loop_perf);
 		sensor_step();
 		perf_end(_loop_perf);
 
+		if (run_work_inline) {
+			px4::WorkQueueInlineRun();
+		}
+
 		// Only do lock-step once we received the first actuator output
-		int sleep_time;
-		uint64_t current_wall_time_us;
+		int step_wall_interval_us = sim_interval_us; // real time until then
 
 		if (_last_actuator_output_time <= 0) {
 			PX4_DEBUG("SIH starting up - no lockstep yet");
-			current_wall_time_us = micros();
-			sleep_time = math::max(0, sim_interval_us - (int)(current_wall_time_us - pre_compute_wall_time_us));
 
 		} else {
 			// Holding a component of our own keeps the barrier closed until this step's data is out, so
@@ -218,28 +250,43 @@ void Sih::lockstep_loop()
 			px4_lockstep_progress(_lockstep_component);
 			px4_lockstep_wait_for_components();
 
-			// Wait for the control pipeline to produce new actuator outputs.
-			// Without this, under CPU load the controllers may not run between
-			// SIH iterations, causing stale actuator data and sluggish response.
-			uint64_t wait_start_us = micros();
-			constexpr uint64_t actuator_wait_timeout_us = 10'000'000; // 10s wall time
-
-			while (!_actuator_out_sub.updated() && !should_exit()) {
-				if (micros() > wait_start_us + actuator_wait_timeout_us) {
-					PX4_WARN("SIH lockstep: timed out waiting for actuator_outputs_sim");
-					break;
-				}
-
-				usleep(100);
-			}
-
-			current_wall_time_us = micros();
-			sleep_time = math::max(0, rt_interval_us - (int)(current_wall_time_us - pre_compute_wall_time_us));
+			// The barrier drains the work queues triggered by this step. A disabled sensor or
+			// stopped controller may produce no actuator update until simulated time advances.
+			step_wall_interval_us = rt_interval_us;
 		}
 
-		_achieved_speedup = 0.99f * _achieved_speedup + 0.01f * ((float)sim_interval_us / (float)(
-					    current_wall_time_us - pre_compute_wall_time_us + sleep_time));
-		usleep(sleep_time);
+		// Simulated time over wall time across an interval, so that it includes what the sleeps really took.
+		constexpr uint64_t report_interval_us = 500'000;
+
+		if (pre_compute_wall_time_us >= report_wall_time_us + report_interval_us) {
+			if (report_wall_time_us != 0) {
+				_achieved_speedup = (float)(_current_simulation_time_us - report_simulation_time_us)
+						    / (float)(pre_compute_wall_time_us - report_wall_time_us);
+			}
+
+			report_wall_time_us = pre_compute_wall_time_us;
+			report_simulation_time_us = _current_simulation_time_us;
+		}
+
+		// Sleep until an absolute time rather than for the rest of this step. usleep() returns late by some
+		// tens of microseconds. A relative sleep loses that time on every step, more than 10% of it at 10x
+		// (400 us per step). With a deadline the next step's sleep is shorter by whatever this one overslept.
+		// A stall of more than 10 ms is not made up: the deadline restarts from now, so that the stall is not
+		// followed by a burst of steps.
+		//
+		// At high capped speeds a sleep per step costs more than it paces. Wait until a millisecond is owed,
+		// so that steps run in short bursts with the same average speed.
+		constexpr uint64_t max_catch_up_us = 10'000;
+		constexpr uint64_t min_sleep_us = 1000;
+		next_step_wall_time_us += step_wall_interval_us;
+		const uint64_t current_wall_time_us = micros();
+
+		if (current_wall_time_us > next_step_wall_time_us + max_catch_up_us) {
+			next_step_wall_time_us = current_wall_time_us;
+
+		} else if (next_step_wall_time_us >= current_wall_time_us + min_sleep_us) {
+			usleep(next_step_wall_time_us - current_wall_time_us);
+		}
 	}
 
 	px4_lockstep_unregister_component(_lockstep_component);
@@ -472,7 +519,27 @@ void Sih::parameters_updated()
 
 	_T_TAU = _param_sih_t_tau.get();
 
-	_v_wind_N = Vector3f(_param_sih_wind_n.get(), _param_sih_wind_e.get(), 0.f);
+	_v_wind_steady_N = Vector3f(_param_sih_wind_n.get(), _param_sih_wind_e.get(), _param_sih_wind_d.get());
+
+	// keep the turbulence at its steady-state distribution when its standard deviation changes
+	const float turbulence_std = math::max(_param_sih_wind_turb.get(), 0.f);
+
+	if (turbulence_std <= 0.f) {
+		_v_wind_turbulence_N.zero();
+		_v_wind_N = _v_wind_steady_N;
+
+	} else {
+		if (_wind_turbulence_std <= 0.f) {
+			_v_wind_turbulence_N = _wind_noise_stream.vector(turbulence_std, turbulence_std, turbulence_std);
+
+		} else {
+			_v_wind_turbulence_N *= turbulence_std / _wind_turbulence_std;
+		}
+
+		_v_wind_N = _v_wind_steady_N + _v_wind_turbulence_N;
+	}
+
+	_wind_turbulence_std = turbulence_std;
 
 	for (uint8_t i = 0; i < _imu_count; i++) {
 		_imu[i]->update_parameters();
@@ -959,6 +1026,7 @@ void Sih::equations_of_motion(const float dt)
 		_w_B.setZero();
 	}
 
+	update_wind_turbulence(dt);
 	ecefToNed();
 
 	// ground below the new position, for the next contact check and the sensors
@@ -980,6 +1048,22 @@ void Sih::equations_of_motion(const float dt)
 
 	_lpos_ref.project(_lla.latitude_deg(), _lla.longitude_deg(), _lpos(0), _lpos(1));
 	_lpos(2) = -(_lla.altitude() - _lpos_ref_alt);
+}
+
+void Sih::update_wind_turbulence(const float dt)
+{
+	if (_wind_turbulence_std <= 0.f) {
+		return;
+	}
+
+	// first-order Gauss-Markov process on each axis, with the exact solution of the continuous process so
+	// that its standard deviation and correlation time do not depend on dt
+	const float x = dt / math::constrain(_param_sih_wind_tc.get(), 0.1f, 100.f);
+	const float phi = expf(-x);
+	const float drive_std = _wind_turbulence_std * sqrtf(math::max(-expm1f(-2.f * x), 0.f));
+
+	_v_wind_turbulence_N = phi * _v_wind_turbulence_N + _wind_noise_stream.vector(drive_std, drive_std, drive_std);
+	_v_wind_N = _v_wind_steady_N + _v_wind_turbulence_N;
 }
 
 #if defined(__PX4_POSIX)
@@ -1145,7 +1229,7 @@ void Sih::send_airspeed(const hrt_abstime &time_now_us)
 
 	const Vector3f v_apparent_B = _q.rotateVectorInverse(_v_apparent_N);
 	const float v_pitot = (_vehicle == VehicleType::TailsitterVTOL) ? -v_apparent_B(2) : v_apparent_B(0);
-	airspeed.true_airspeed_m_s = fmaxf(0.1f, v_pitot + math::generate_wgn() * 0.2f);
+	airspeed.true_airspeed_m_s = fmaxf(0.1f, v_pitot + _airspeed_noise_stream.sample() * math::max(_param_sih_arsp_noise.get(), 0.f));
 	airspeed.indicated_airspeed_m_s = airspeed.true_airspeed_m_s * sqrtf(_wing_l.get_rho() / RHO);
 	airspeed.confidence = 0.7f;
 	airspeed.timestamp = hrt_absolute_time();
@@ -1182,7 +1266,7 @@ void Sih::send_dist_snsr(const hrt_abstime &time_now_us)
 			signal_quality = 0;
 
 		} else {
-			current_distance = math::max(true_distance + generate_wgn() * _distance_snsr_noise, 0.f);
+			current_distance = math::max(true_distance + _dist_snsr_noise_stream.sample() * _distance_snsr_noise, 0.f);
 
 			// the returned signal gets weaker as the target moves away
 			const float derate_start = DISTSNSR_QUALITY_DERATE * _distance_snsr_max;
@@ -1254,7 +1338,9 @@ void Sih::send_optical_flow(const hrt_abstime &time_now_us)
 
 	if (tracking) {
 		// white noise on the flow rate estimate, integrated over the interval
-		pixel_flow += Vector2f(generate_wgn(), generate_wgn()) * (_param_sih_of_noise.get() * integration_time);
+		const float noise_x = _optical_flow_noise_stream.sample();
+		const float noise_y = _optical_flow_noise_stream.sample();
+		pixel_flow += Vector2f(noise_x, noise_y) * (_param_sih_of_noise.get() * integration_time);
 		flow.quality = UINT8_MAX;
 
 	} else {
@@ -1305,7 +1391,7 @@ void Sih::send_ranging_beacon(const hrt_abstime &time_now_us)
 		const double true_range_m = delta_ecef.norm();
 
 		const float noise_std = _param_sih_rngbc_noise.get();
-		const float noise_m = (noise_std > 0.f) ? math::generate_wgn() * noise_std : 0.f;
+		const float noise_m = (noise_std > 0.f) ? _ranging_beacon_noise_stream.sample() * noise_std : 0.f;
 		const double measured_range_m = math::max(0.0, true_range_m + static_cast<double>(noise_m));
 
 		ranging_beacon_s msg{};
@@ -1558,7 +1644,11 @@ int Sih::task_spawn(int argc, char *argv[])
 	desc.task_id = px4_task_spawn_cmd("sih",
 					  SCHED_DEFAULT,
 					  SCHED_PRIORITY_MAX,
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+					  px4::WorkQueueInlineRequested() ? 60000 : 1560,
+#else
 					  1560,
+#endif
 					  (px4_main_t)&run_trampoline,
 					  (char *const *)argv);
 

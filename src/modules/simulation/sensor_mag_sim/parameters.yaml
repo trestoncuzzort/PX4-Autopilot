@@ -33,3 +33,12 @@ parameters:
       type: float
       default: 0.0
       unit: gauss
+    SIM_MAG_NOISE:
+      description:
+        short: simulated magnetometer noise scale
+        long: Multiplies the noise standard deviation of 0.02 gauss on X and Y and 0.03 gauss on Z.
+          Set to 0 to disable.
+      type: float
+      default: 1.0
+      min: 0.0
+      decimal: 2

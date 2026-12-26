@@ -72,6 +72,14 @@
 #include <version/version.h>
 #include <component_information/checksums.h>
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+#include <mutex>
+#include <uORB/SubscriptionCallback.hpp>
+#include <px4_platform_common/atomic.h>
+#include <px4_platform_common/px4_work_queue/ScheduledWorkItem.hpp>
+#include <px4_platform_common/px4_work_queue/WorkQueueManager.hpp>
+#endif
+
 //#define DBGPRINT //write status output every few seconds
 
 static_assert(uORB::orb_untokenized_fields_max_length < sizeof(ulog_message_format_s::format) -
@@ -92,6 +100,140 @@ static_assert(uORB::orb_untokenized_fields_max_length < sizeof(ulog_message_form
 
 using namespace px4::logger;
 using namespace time_literals;
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+/**
+ * With PX4_SIM_WQ_INLINE=1 the passes of the logger's loop run as a work item instead of on the logger thread.
+ *
+ * In that mode the time master runs every work item on its own thread, and the logger was the one thread left that
+ * it had to wake and wait for at each update of the polling topic. As a work item a pass runs on the thread that
+ * published the update, before time goes on, so nothing is handed over. The logger thread only waits for the stop.
+ */
+class LoggerInlineRunner final : public px4::ScheduledWorkItem
+{
+public:
+	LoggerInlineRunner(const orb_metadata *meta, bool (*pass)(void *), void *arg, uint8_t *buffer) :
+		ScheduledWorkItem("logger", px4::wq_configurations::lp_default),
+		_sub(this, meta), _pass(pass), _arg(arg), _buffer(buffer) {}
+
+	~LoggerInlineRunner() override { stop(); }
+
+	bool start()
+	{
+		if (!_sub.registerCallback()) {
+			return false;
+		}
+
+		ScheduleNow();
+		return true;
+	}
+
+	/** Called from the logger thread. Returns once no pass is running and none will start. */
+	void stop()
+	{
+		_stop_requested.store(true);
+		ScheduleNow();
+
+		// The work item takes itself off the topic and the timer on the thread that runs it. Without such a thread
+		// (it stopped first) this gives up after a second of host time.
+		for (int i = 0; i < 1000 && !_stopped.load(); i++) {
+			system_usleep(1000);
+		}
+
+		_sub.unregisterCallback();
+		ScheduleClear();
+		std::lock_guard<std::mutex> lock(_mutex);
+		_stopped.store(true);
+	}
+
+private:
+	void Run() override
+	{
+		std::lock_guard<std::mutex> lock(_mutex);
+
+		if (_stopped.load()) {
+			return;
+		}
+
+		if (_stop_requested.load()) {
+			_sub.unregisterCallback();
+			ScheduleClear();
+			_stopped.store(true);
+			return;
+		}
+
+		// As the poll of the logger thread: a pass for each update of the topic, or after 20 ms without one
+		ScheduleDelayed(20_ms);
+		_sub.copy(_buffer);
+
+		while (!_pass(_arg)) {}
+	}
+
+	uORB::SubscriptionCallbackWorkItem _sub;
+	bool (*_pass)(void *);
+	void *_arg;
+	uint8_t *_buffer;
+	std::mutex _mutex;
+	px4::atomic_bool _stop_requested{false};
+	px4::atomic_bool _stopped{false};
+};
+
+class px4::logger::LoggerPollSubscription final : public uORB::SubscriptionCallback
+{
+public:
+	explicit LoggerPollSubscription(const orb_metadata *meta) : SubscriptionCallback(meta) {}
+
+	~LoggerPollSubscription() override
+	{
+		unregisterCallback();
+		disable();
+	}
+
+	void call(unsigned generation) override
+	{
+		std::lock_guard<std::mutex> lock(_mutex);
+
+		if (!_disabled) {
+			_pending = true;
+
+			if (_component == -1) {
+				_component = px4_lockstep_register_component();
+			}
+		}
+	}
+
+	void begin_iteration()
+	{
+		std::lock_guard<std::mutex> lock(_mutex);
+		_pending = false;
+	}
+
+	void end_iteration()
+	{
+		std::lock_guard<std::mutex> lock(_mutex);
+
+		// A publication during the scan needs another iteration before releasing the clock.
+		if (!_pending) {
+			px4_lockstep_unregister_component(_component);
+			_component = -1;
+		}
+	}
+
+	void disable()
+	{
+		std::lock_guard<std::mutex> lock(_mutex);
+		_disabled = true;
+		px4_lockstep_unregister_component(_component);
+		_component = -1;
+	}
+
+private:
+	std::mutex _mutex;
+	int _component{-1};
+	bool _pending{false};
+	bool _disabled{false};
+};
+#endif
 
 
 /* This is used to schedule work for the logger (periodic scan for updated topics) */
@@ -718,13 +860,30 @@ void Logger::run()
 	hrt_abstime next_subscribe_check = 0;
 	int next_subscribe_topic_index = -1; // this is used to distribute the checks over time
 
-	if (orb_sub_valid(polling_topic_sub)) {
-		_lockstep_component = px4_lockstep_register_component();
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+	// With all work on the time master's thread the passes run there as a work item. The file backend has to be
+	// there, and streaming over MAVLink is refused while this is on (see can_start_mavlink_log()).
+	_run_as_work_item = orb_sub_valid(polling_topic_sub) && px4::WorkQueueInlineRequested()
+			    && ((_writer.backend() & LogWriter::BackendFile) != 0);
+
+	if (orb_sub_valid(polling_topic_sub) && !_run_as_work_item) {
+		// Only pending publications participate in the barrier. Waiting for a missing sensor
+		// with a simulated-time poll timeout must not prevent the clock from advancing.
+		_lockstep_subscription = new LoggerPollSubscription(_polling_topic_meta);
+
+		if (!_lockstep_subscription || !_lockstep_subscription->registerCallback()) {
+			PX4_ERR("Failed to register logger lockstep callback");
+			request_stop();
+		}
 	}
+
+#endif
 
 	bool was_started = false;
 
-	while (!should_exit()) {
+	// One pass of the loop: everything between two waits. False: the next pass follows without a wait.
+	auto run_once = [&]() -> bool {
 		// Start/stop logging (depending on logging mode, by default when arming/disarming)
 		const bool logging_started = start_stop_logging();
 
@@ -760,7 +919,7 @@ void Logger::run()
 				if (_should_stop_file_log) {
 					_should_stop_file_log = false;
 					stop_log_file(LogType::Full);
-					continue; // skip to next loop iteration
+					return false; // next pass without waiting
 				}
 			}
 
@@ -949,9 +1108,57 @@ void Logger::run()
 
 		update_params();
 
+		return true;
+	};
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+	if (_run_as_work_item) {
+		LoggerInlineRunner runner(_polling_topic_meta, [](void *arg) { return (*static_cast<decltype(run_once) *>(arg))(); },
+					  &run_once, _msg_buffer);
+
+		if (runner.start()) {
+			PX4_INFO("Running on the work queue");
+
+			while (!should_exit()) {
+				system_usleep(20000); // host time: this thread is not part of the simulation any more
+			}
+
+		} else {
+			PX4_ERR("Failed to register logger work item callback");
+			request_stop();
+		}
+
+		runner.stop();
+	}
+
+#endif
+
+	while (!should_exit()) {
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+		if (_lockstep_subscription) {
+			// The preceding poll has already consumed its notification. New publications
+			// during this scan remain pending and make the next poll return immediately.
+			_lockstep_subscription->begin_iteration();
+		}
+
+#endif
+
+		if (!run_once()) {
+			continue;
+		}
+
+
 		// wait for next loop iteration...
 		if (orb_sub_valid(polling_topic_sub)) {
-			px4_lockstep_progress(_lockstep_component);
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+			if (_lockstep_subscription) {
+				_lockstep_subscription->end_iteration();
+			}
+
+#endif
 
 			px4_pollfd_struct_t fds[1];
 			fds[0].fd = polling_topic_sub;
@@ -980,7 +1187,10 @@ void Logger::run()
 		}
 	}
 
-	px4_lockstep_unregister_component(_lockstep_component);
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	delete _lockstep_subscription;
+	_lockstep_subscription = nullptr;
+#endif
 
 	stop_log_file(LogType::Full);
 	stop_log_file(LogType::Mission);
@@ -1303,7 +1513,33 @@ bool Logger::write_message(LogType type, void *ptr, size_t size)
 {
 	Statistics &stats = _statistics[(int)type];
 
-	if (_writer.write_message(type, ptr, size, stats.dropout_start) != -1) {
+	int ret = _writer.write_message(type, ptr, size, stats.dropout_start);
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+	// As a work item the passes follow each other without the pause that waking the logger thread gave, and the
+	// writer thread falls behind as soon as the disk takes a moment (fsync). Time stands still during a pass, so
+	// waiting for the writer in host time loses nothing, where going on would drop samples. A writer that does not
+	// take anything for two seconds is given up on until a write goes through again.
+	for (int i = 0; ret == -1 && _run_as_work_item && !_writer_stalled; i++) {
+		if (i >= 20000) {
+			_writer_stalled = true;
+			break;
+		}
+
+		_writer.unlock();
+		_writer.notify();
+		system_usleep(100);
+		_writer.lock();
+		ret = _writer.write_message(type, ptr, size, stats.dropout_start);
+	}
+
+#endif
+
+	if (ret != -1) {
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+		_writer_stalled = false;
+#endif
 
 		if (stats.dropout_start) {
 			float dropout_duration = (float)(hrt_elapsed_time(&stats.dropout_start) / 1000) / 1.e3f;
@@ -1678,8 +1914,13 @@ void Logger::start_log_mavlink()
 	select_imu_fifo_instances();
 
 	// mavlink log does not work in combination with lockstep, it leads to dead-locks
-	px4_lockstep_unregister_component(_lockstep_component);
-	_lockstep_component = -1;
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+	if (_lockstep_subscription) {
+		_lockstep_subscription->disable();
+	}
+
+#endif
 
 	// initialize cpu load as early as possible to get more data
 	initialize_load_output(PrintLoadReason::Preflight);

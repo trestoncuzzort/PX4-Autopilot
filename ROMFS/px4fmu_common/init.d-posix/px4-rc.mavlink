@@ -17,6 +17,13 @@ if [ -n "$PX4_NET_INTERFACE" ]; then
 	# And -p to enable broadcasting on that interface, and not be in localhost mode only.
 	mavlink_network_interface_arg="-n $PX4_NET_INTERFACE -p"
 fi
+
+# Batch SIH tests can keep the API link without running unused display and payload links.
+if [ "$PX4_SIMULATOR" = "sihsim" ] && [ "${PX4_SIH_OFFBOARD_ONLY:-0}" = "1" ]; then
+	mavlink start -x -u $udp_offboard_port_local -r 4000000 -f -m onboard -o $udp_offboard_port_remote $mavlink_network_interface_arg
+	return 0
+fi
+
 mavlink start -x -u $udp_gcs_port_local -r 4000000 -f $mavlink_network_interface_arg
 mavlink stream -r 50 -s POSITION_TARGET_LOCAL_NED -u $udp_gcs_port_local
 mavlink stream -r 50 -s LOCAL_POSITION_NED -u $udp_gcs_port_local
@@ -38,7 +45,11 @@ mavlink start -x -u $udp_onboard_payload_port_local -r 4000 -f -m onboard -o $ud
 mavlink start -x -u $udp_onboard_gimbal_port_local -r 400000 -f -m gimbal -o $udp_onboard_gimbal_port_remote $mavlink_network_interface_arg
 
 # To display for SIH sitl
-if [ "$PX4_SIMULATOR" = "sihsim" ]; then
+# From instance 40 the remote port 19410+N is the local port of instance N-40,
+# which would then receive this instance's messages and commands.
+if [ "$PX4_SIMULATOR" = "sihsim" ] && [ "$px4_instance" -ge 40 ]; then
+	echo "INFO  [init] SIH display link disabled for instance >= 40 (port overlap)"
+elif [ "$PX4_SIMULATOR" = "sihsim" ]; then
 	udp_sihsim_port_local=$((19450+px4_instance))
 	udp_sihsim_port_remote=$((19410+px4_instance))
 	mavlink start -x -u $udp_sihsim_port_local -r 400000 -m custom -o $udp_sihsim_port_remote $mavlink_network_interface_arg

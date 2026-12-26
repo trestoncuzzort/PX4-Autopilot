@@ -17,7 +17,8 @@ SIH runs as a PX4 module that replaces real sensor and actuator hardware with a 
 It provides simulated IMU, GPS, barometer, magnetometer, airspeed, distance sensor, and optical flow data via uORB, and reads actuator outputs to update the vehicle state at each timestep.
 The distance sensor and the downward facing [optical flow sensor](#optical-flow) let you exercise flow aided navigation without a rendered camera image.
 
-The simulation runs in lockstep with PX4, ensuring deterministic and reproducible results.
+In SITL, lockstep coordinates simulation time with PX4's work queues.
+Identical closed-loop results also depend on random-number state, external inputs, and scheduling; lockstep alone does not guarantee them.
 It also integrates seamlessly with ROS 2 with no additional configuration (see [ROS 2 Integration](#ros-2-integration) below).
 
 Two modes are supported:
@@ -118,15 +119,139 @@ SIH supports faster-than-realtime simulation via the `PX4_SIM_SPEED_FACTOR` envi
 PX4_SIM_SPEED_FACTOR=10 make px4_sitl_sih sihsim_quadx
 ```
 
+The speed factor is a requested pacing limit.
+The SIH loop warns about an invalid speed factor and paces at normal speed (`1`).
+The startup script still scales its failsafe timeouts from the value as given, so correct the value rather than rely on this.
+The achieved rate depends on the host, active modules, and logging load.
+Increasing it does not change the physics timestep or guarantee that the host reaches the requested rate.
+A requested speed below what the host can reach is held to that speed, and the `simulator_sih status` command reports the speed achieved.
+MAVLink clients run in host time, so PX4 counts its mission, FTP and command retry deadlines in host time too.
+Telemetry stream rates stay in simulated time, so at high speed a client receives far more messages per host second, up to one per stream on each pass of the MAVLink main loop.
+
+Simulated time keeps advancing when a sensor fails, a controller stops or a parameter save fails.
+The dataman client's request timeouts count host time, so a fast simulation on a busy host does not lose its geofence or mission at boot.
+The SIH test configuration includes clock-progress checks for repeated accelerometer and gyroscope failures, a stopped rate controller, and failed parameter autosaves.
+
+#### Offboard-Only MAVLink Links
+
+For automated SIH tests that use the API/offboard link, start with:
+
+```sh
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_SPEED_FACTOR=10 make px4_sitl_sih sihsim_quadx
+```
+
+This starts only the API/offboard MAVLink link, using its usual instance-specific ports.
+It skips the separate GCS, camera, gimbal, and Hawkeye display links and their worker threads.
+Logging remains enabled according to `SDLOG_MODE` and `SDLOG_BACKEND`.
+Leave `PX4_SIH_OFFBOARD_ONLY` unset when those additional links are needed.
+The setting applies only to SIH running as SITL.
+
+#### Single Work Queue
+
+For batch runs where thread wake-ups are expensive, `PX4_SIM_WQ_SINGLE=1` runs every work item on one thread, instead of one thread per work queue:
+
+```sh
+PX4_SIM_WQ_SINGLE=1 PX4_SIM_SPEED_FACTOR=10 make px4_sitl_sih sihsim_quadx
+```
+
+This removes the hand-offs between queue threads, so simulated time can pass faster.
+It also runs work one item at a time that a flight controller would run by priority, and a work item that blocks holds up all the others.
+It does not model flight hardware scheduling, so do not use it to evaluate timing.
+The setting applies only to lockstep simulation and is off unless the value is exactly `1`.
+
+The two batch settings can be combined:
+
+```sh
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_SINGLE=1 PX4_SIM_SPEED_FACTOR=10 make px4_sitl_sih sihsim_quadx
+```
+
+To check this configuration with the [MAVSDK integration tests](../test_and_ci/integration_testing_mavsdk.md):
+
+```sh
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_SINGLE=1 test/mavsdk_tests/mavsdk_test_runner.py test/mavsdk_tests/configs/sih-sitl.json --speed-factor 10 --build-dir build/px4_sitl_sih
+```
+
+#### Simulator Thread (Experimental)
+
+`PX4_SIM_WQ_INLINE=1` goes further than the single work queue: the simulator thread runs timers and every work item itself on each step, which removes the thread wake-ups between them.
+
+```sh
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_INLINE=1 PX4_SIM_SPEED_FACTOR=100 make px4_sitl_sih sihsim_quadx
+```
+
+The setting implies the single work queue, with the same limits: it does not model flight hardware scheduling, so do not use it to evaluate timing.
+Running work on the simulator thread applies only to SIH running as SITL.
+The single work queue that the setting implies applies to every lockstep simulation, so unset the variable before running another simulator.
+The setting is off unless the value is exactly `1`.
+
+#### Running Several Simulations
+
+Run several simulations at once as a normal user, not as root.
+As root every PX4 thread gets real-time scheduling (`SCHED_FIFO`).
+With many instances those threads starve the startup scripts and other programs, startup can take over a minute, and total throughput is lower.
+With a single instance it makes little difference.
+This does not apply in a container without `CAP_SYS_NICE`.
+
+Where the threads of an instance run changes its speed more than the settings above do, because threads that hand data to each other are fastest on CPUs that share a cache.
+With the default settings, leave CPU placement to the operating system: holding an instance to one CPU slows it down.
+With `PX4_SIM_WQ_INLINE=1` nearly all the work is on one thread, and it is the other way round.
+A single instance is fastest on a few CPUs that share a cache (`lscpu -e` lists them), and many instances are fastest with one CPU each:
+
+```sh
+# Instance 3 on CPU 3
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_INLINE=1 taskset -c 3 ./build/px4_sitl_sih/bin/px4 -i 3 -d ./build/px4_sitl_sih/etc
+```
+
+On a 32-CPU cloud machine, 32 hovering instances ran at 193 times real time each with one CPU each, and at 83 times each when the operating system placed them.
+Each instance needs about 10 MB of memory, most of it shared with the other instances.
+
 #### Wind Simulation
 
-SIH supports setting a wind velocity with the PX4 parameters [`SIH_WIND_N`](../advanced_config/parameter_reference.md#SIH_WIND_E) and [`SIH_WIND_E`](../advanced_config/parameter_reference.md#SIH_WIND_E) [m/s]. The parameters can also be changed during flight to simulate changing wind.
+SIH supports setting a wind velocity with the PX4 parameters [`SIH_WIND_N`](../advanced_config/parameter_reference.md#SIH_WIND_N) and [`SIH_WIND_E`](../advanced_config/parameter_reference.md#SIH_WIND_E) [m/s]. The parameters can also be changed during flight to simulate changing wind.
+
+[`SIH_WIND_D`](../advanced_config/parameter_reference.md#SIH_WIND_D) adds a vertical component, positive for an updraft.
+[`SIH_WIND_TURB`](../advanced_config/parameter_reference.md#SIH_WIND_TURB) adds turbulence with that standard deviation [m/s] on each axis, and [`SIH_WIND_TC`](../advanced_config/parameter_reference.md#SIH_WIND_TC) sets its correlation time [s]: a smaller value is gustier.
+The turbulence is a first-order Gauss-Markov process, the same on all three axes, and not a Dryden or von Kármán spectrum.
+It is off by default, and draws from a random stream of its own (see [Sensor Noise](#sensor-noise)).
 
 #### IMU Noise and Bias
 
 SIH adds white noise and a slowly drifting bias to the simulated accelerometers and gyroscopes, independent of the simulation loop rate.
 They are configured per IMU (`<i>` = 0, 1, 2) with [`SIH_ACC<i>_NOISE`](../advanced_config/parameter_reference.md#SIH_ACC0_NOISE), [`SIH_ACC<i>_B_STD`](../advanced_config/parameter_reference.md#SIH_ACC0_B_STD), [`SIH_ACC<i>_B_TAU`](../advanced_config/parameter_reference.md#SIH_ACC0_B_TAU), [`SIH_GYR<i>_NOISE`](../advanced_config/parameter_reference.md#SIH_GYR0_NOISE), [`SIH_GYR<i>_B_STD`](../advanced_config/parameter_reference.md#SIH_GYR0_B_STD), and [`SIH_GYR<i>_B_TAU`](../advanced_config/parameter_reference.md#SIH_GYR0_B_TAU).
 See [SIH IMU Noise and Bias](../sim_sih/imu_noise.md) for the noise model and how to derive the values from an IMU datasheet.
+
+#### Sensor Noise
+
+<Badge type="tip" text="main (PX4 v2.0)" />
+
+Every simulated sensor draws its noise from a random stream of its own, so the noise of one sensor does not depend on the rate, the settings or the timing of another.
+The streams start from the seed [`SIM_NOISE_SEED`](../advanced_config/parameter_reference.md#SIM_NOISE_SEED), which is the same for every start and every vehicle by default.
+Set a different seed to repeat a test with different noise, or to give each vehicle of a [multi-vehicle simulation](#multi-vehicle-simulation) its own noise:
+
+```sh
+PX4_PARAM_SIM_NOISE_SEED=57 make px4_sitl_sih sihsim_quadx
+```
+
+A seed repeats the samples of each sensor.
+It does not make a whole flight repeat bit for bit, because the motion that the sensors measure also depends on when the controllers run.
+
+These parameters set the size of the noise and can be changed while the simulation is running:
+
+| Sensor                                | Parameter                                                                                                                                                                | Default                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| IMU                                   | See [IMU Noise and Bias](#imu-noise-and-bias)                                                                                                                            |                              |
+| Barometer                             | [`SIM_BARO_NOISE`](../advanced_config/parameter_reference.md#SIM_BARO_NOISE)                                                                                             | 1 Pa                         |
+| Magnetometer                          | [`SIM_MAG_NOISE`](../advanced_config/parameter_reference.md#SIM_MAG_NOISE), a scale                                                                                      | 1 (0.02, 0.02 and 0.03 G)    |
+| GNSS position and velocity            | [`SIM_GPS_P_NOISE`](../advanced_config/parameter_reference.md#SIM_GPS_P_NOISE) and [`SIM_GPS_V_NOISE`](../advanced_config/parameter_reference.md#SIM_GPS_V_NOISE), scales | 1 (about 2.5 cm, 0.02 m/s)   |
+| Airspeed (true airspeed from SIH)     | [`SIH_ARSP_NOISE`](../advanced_config/parameter_reference.md#SIH_ARSP_NOISE)                                                                                             | 0.2 m/s                      |
+| Differential pressure                 | [`SIM_ARSP_NOISE`](../advanced_config/parameter_reference.md#SIM_ARSP_NOISE)                                                                                             | 1 Pa                         |
+| Distance sensor                       | [`SIH_DISTSNSR_NOI`](../advanced_config/parameter_reference.md#SIH_DISTSNSR_NOI)                                                                                         | 0.01 m                       |
+| Optical flow                          | [`SIH_OF_NOISE`](../advanced_config/parameter_reference.md#SIH_OF_NOISE)                                                                                                 | 0.05 rad/s                   |
+| Ranging beacons                       | [`SIH_RNGBC_NOISE`](../advanced_config/parameter_reference.md#SIH_RNGBC_NOISE)                                                                                           | 30 m                         |
+| Auxiliary global position             | [`SIM_AGP_NOISE_H`](../advanced_config/parameter_reference.md#SIM_AGP_NOISE_H) and [`SIM_AGP_NOISE_V`](../advanced_config/parameter_reference.md#SIM_AGP_NOISE_V)         | 2 m and 0.5 m                |
+
+The GNSS error is correlated in time and the scales keep that correlation.
+A second GNSS receiver repeats the error of the first.
 
 #### Optical Flow
 
@@ -261,7 +386,7 @@ PX4 SITL opens the following UDP ports (all instance-aware, offset by instance n
 | **14540** (+N)        | 14580 (+N)             | MAVSDK, MAVROS, offboard APIs | Yes (capped at 14549 for 10+ instances)   |
 | **14030** (+N)        | 14280 (+N)             | Onboard camera/payload        | Yes                                       |
 | **13280** (+N)        | 13030 (+N)             | Gimbal control                | Yes                                       |
-| **19410** (+N)        | 19450 (+N)             | Hawkeye visualizer (SIH only) | Yes                                       |
+| **19410** (+N)        | 19450 (+N)             | Hawkeye visualizer (SIH only) | Yes (instances 0 to 39 only)              |
 | **8888**              | -                      | uXRCE-DDS / ROS 2             | No (use DDS namespace for multi-instance) |
 
 QGC auto-connects on port **14550** by default. MAVSDK connects on **14540**. No manual port configuration needed for single-instance use.

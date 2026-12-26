@@ -55,24 +55,20 @@ void LockstepScheduler::set_absolute_time(uint64_t time_us)
 
 	_time_us = time_us;
 
-	// Hold _signaling_mutex across the whole operation so that waiters which
-	// enter the dance cannot race past us by acquiring it before we do.
-	// Lock order: _signaling_mutex -> _timed_waits_mutex, _signaling_mutex ->
+	// Lock order: _set_time_mutex -> _timed_waits_mutex, _set_time_mutex ->
 	// passed_lock. cond_timedwait() uses passed_lock -> _timed_waits_mutex.
-	// No cycle because _signaling_mutex is only ever acquired first here and
-	// independently (without passed_lock held) in the waiter's dance.
-	std::lock_guard<std::mutex> lock_signaling(_signaling_mutex);
+	// No cycle because _set_time_mutex is only ever acquired first, here and
+	// (without passed_lock held) in remove().
+	std::lock_guard<std::mutex> lock_set_time(_set_time_mutex);
 
-	// Phase 1: under _timed_waits_mutex, clean up done entries, mark timeouts,
-	// and thread waiters that need to be signaled onto a temporary list via
-	// signal_next. We do NOT take any passed_lock here — that would create a
-	// lock-order cycle with cond_timedwait (which holds passed_lock while
-	// acquiring _timed_waits_mutex).
+	// Phase 1: under _timed_waits_mutex, clean up done entries and thread the waiters that
+	// have timed out onto a temporary list via signal_next. We do NOT take any passed_lock
+	// here: that would create a lock-order cycle with cond_timedwait, which holds passed_lock
+	// while acquiring _timed_waits_mutex.
 	TimedWait *to_signal_head = nullptr;
 
 	{
 		std::lock_guard<std::mutex> lock_timed_waits(_timed_waits_mutex);
-		_setting_time = true;
 
 		TimedWait *timed_wait = _timed_waits;
 		TimedWait *timed_wait_prev = nullptr;
@@ -96,9 +92,20 @@ void LockstepScheduler::set_absolute_time(uint64_t time_us)
 
 			if (timed_wait->time_us <= time_us &&
 			    !timed_wait->timeout) {
-				timed_wait->timeout = true;
-				timed_wait->signal_next = to_signal_head;
-				to_signal_head = timed_wait;
+				// Pairs with the done store and signal_pending load in cond_timedwait(). Both are
+				// sequentially consistent, so either this thread sees done and leaves the waiter
+				// alone, or the waiter sees signal_pending and waits for phase 2 to finish with its
+				// stack-local passed_lock and passed_cond. Possibly both, which is harmless.
+				timed_wait->signal_pending = true;
+
+				if (timed_wait->done) {
+					timed_wait->signal_pending = false;
+
+				} else {
+					timed_wait->timeout = true;
+					timed_wait->signal_next = to_signal_head;
+					to_signal_head = timed_wait;
+				}
 			}
 
 			timed_wait_prev = timed_wait;
@@ -106,24 +113,23 @@ void LockstepScheduler::set_absolute_time(uint64_t time_us)
 		}
 	}
 
-	// Phase 2: signal each waiter outside _timed_waits_mutex. _signaling_mutex
-	// is still held, so any waiter woken while we are still signaling will
-	// block in the dance until we are done, preventing
-	// use-after-free of their stack-local passed_lock/passed_cond.
+	// Phase 2: signal each waiter outside _timed_waits_mutex. Holding passed_lock makes sure the
+	// broadcast cannot be missed. A waiter woken by it can only see signal_pending once it has
+	// re-acquired passed_lock, by which point it is already false, so the usual wake costs that
+	// waiter nothing further. Only the unlock below still touches the waiter's lock, and POSIX
+	// allows a mutex to be destroyed by whoever acquires it next.
 	for (TimedWait *tw = to_signal_head; tw != nullptr;) {
+		// Clearing signal_pending is the last access to the entry: the waiter can reuse it as soon
+		// as it gets passed_lock back.
 		TimedWait *next = tw->signal_next;
+		pthread_mutex_t *passed_lock = tw->passed_lock;
+		pthread_cond_t *passed_cond = tw->passed_cond;
 		tw->signal_next = nullptr;
-		pthread_mutex_lock(tw->passed_lock);
-		pthread_cond_broadcast(tw->passed_cond);
-		pthread_mutex_unlock(tw->passed_lock);
+		pthread_mutex_lock(passed_lock);
+		pthread_cond_broadcast(passed_cond);
+		tw->signal_pending = false;
+		pthread_mutex_unlock(passed_lock);
 		tw = next;
-	}
-
-	// Phase 3: clear _setting_time under _timed_waits_mutex so waiters in
-	// the dance observe a consistent state.
-	{
-		std::lock_guard<std::mutex> lock_timed_waits(_timed_waits_mutex);
-		_setting_time = false;
 	}
 }
 
@@ -149,6 +155,7 @@ int LockstepScheduler::cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *loc
 		// Add to linked list if not removed yet (otherwise just re-use the object)
 		if (timed_wait.removed) {
 			timed_wait.removed = false;
+			timed_wait.scheduler = this;
 			timed_wait.next = _timed_waits;
 			_timed_waits = &timed_wait;
 		}
@@ -160,7 +167,10 @@ int LockstepScheduler::cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *loc
 	// broadcast cannot be missed. Re-waiting here would instead swallow a
 	// signal from the caller's own signaler (e.g. px4_sem_post) that lands
 	// while this thread is re-acquiring 'lock'.
-	int result = pthread_cond_wait(cond, lock);
+	int result;
+	pthread_cleanup_push(wait_cancelled, &timed_wait);
+	result = pthread_cond_wait(cond, lock);
+	pthread_cleanup_pop(0);
 
 	const bool timeout = timed_wait.timeout;
 
@@ -170,29 +180,58 @@ int LockstepScheduler::cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *loc
 
 	timed_wait.done = true;
 
-	if (_setting_time) {
-		// Another thread is in set_absolute_time(). It may still hold a
-		// pointer to our stack-local passed_lock / passed_cond in its
-		// to-signal list. We must not return (and let those stack objects
-		// go out of scope) until set_absolute_time() is finished.
+	if (timed_wait.signal_pending) {
+		// Rare: another signaler woke this thread after set_absolute_time() had selected it for
+		// signaling. It still holds pointers to our possibly stack-local lock and cond, so we
+		// must not return yet, and it needs 'lock' to make progress. Sleep rather than spin: the
+		// time master can have a lower priority than this thread, and they can share a CPU.
 		//
-		// We also have to unlock 'lock' before acquiring the scheduler's
-		// internal mutexes to avoid the ABBA with cond_timedwait()'s own
-		// passed_lock -> _timed_waits_mutex order.
-		//
-		// _signaling_mutex is held by set_absolute_time() across its
-		// signal phase, and _timed_waits_mutex guards the Phase 3 clear of
-		// _setting_time. Acquiring both in order guarantees we outlive the
-		// whole operation.
+		// usleep() is a cancellation point. A thread cancelled here would unwind the frame that owns
+		// 'lock' and 'cond' while set_absolute_time() still uses them, so hold a cancellation back
+		// until the signal phase is done with this waiter. It then takes effect at the thread's next
+		// cancellation point, as it would have without this wait.
+		int cancel_state = PTHREAD_CANCEL_ENABLE;
+		pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
 		pthread_mutex_unlock(lock);
-		_signaling_mutex.lock();
-		_signaling_mutex.unlock();
-		_timed_waits_mutex.lock();
-		_timed_waits_mutex.unlock();
+
+		while (timed_wait.signal_pending) {
+			system_usleep(1);
+		}
+
 		pthread_mutex_lock(lock);
+		pthread_setcancelstate(cancel_state, nullptr);
 	}
 
 	return result;
+}
+
+void LockstepScheduler::remove(TimedWait &timed_wait)
+{
+	// set_absolute_time() holds _set_time_mutex for as long as it uses the
+	// waiters it has collected, so nobody refers to this one afterwards.
+	std::lock_guard<std::mutex> lock_set_time(_set_time_mutex);
+	std::lock_guard<std::mutex> lock_timed_waits(_timed_waits_mutex);
+
+	for (TimedWait **link = &_timed_waits; *link != nullptr; link = &(*link)->next) {
+		if (*link == &timed_wait) {
+			*link = timed_wait.next;
+			break;
+		}
+	}
+
+	timed_wait.removed = true;
+}
+
+void LockstepScheduler::wait_cancelled(void *arg)
+{
+	// The thread got cancelled in pthread_cond_wait(), which has locked the
+	// mutex again. The code that would unlock it does not run any more, and
+	// set_absolute_time() can be about to lock it, so release it. Then leave
+	// the list while the mutex and the condition still exist, they can be on
+	// the stack of this thread.
+	TimedWait *timed_wait = static_cast<TimedWait *>(arg);
+	pthread_mutex_unlock(timed_wait->passed_lock);
+	timed_wait->scheduler->remove(*timed_wait);
 }
 
 int LockstepScheduler::usleep_until(uint64_t time_us)

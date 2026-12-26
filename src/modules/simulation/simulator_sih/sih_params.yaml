@@ -371,6 +371,33 @@ parameters:
       type: float
       default: 0.0
       unit: m/s
+    SIH_WIND_D:
+      description:
+        short: Wind velocity from down direction
+        long: A positive value is an updraft.
+      type: float
+      default: 0.0
+      unit: m/s
+    SIH_WIND_TURB:
+      description:
+        short: Wind turbulence standard deviation
+        long: Turbulence added to the wind on each axis, a first-order Gauss-Markov process. Set to 0 to disable.
+      type: float
+      default: 0.0
+      unit: m/s
+      min: 0.0
+      max: 20.0
+      decimal: 1
+    SIH_WIND_TC:
+      description:
+        short: Wind turbulence correlation time
+        long: Only used when SIH_WIND_TURB is enabled.
+      type: float
+      default: 2.0
+      unit: s
+      min: 0.1
+      max: 100.0
+      decimal: 1
     SIH_PLAT_VN:
       description:
         short: Platform velocity towards north
@@ -381,6 +408,16 @@ parameters:
       default: 0
       unit: m/s
       decimal: 1
+    SIH_ARSP_NOISE:
+      description:
+        short: True airspeed noise standard deviation
+        long: Set to 0 to disable.
+      type: float
+      default: 0.2
+      unit: m/s
+      min: 0.0
+      max: 10.0
+      decimal: 2
     SIH_RNGBC_NOISE:
       description:
         short: Ranging beacon measurement noise standard deviation

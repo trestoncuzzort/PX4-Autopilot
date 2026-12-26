@@ -2915,7 +2915,25 @@ Mavlink::task_main(int argc, char *argv[])
 
 	while (!should_exit()) {
 		/* main loop */
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+		// In host time: a peer cannot read faster for a simulation running faster, and sleeping in simulated
+		// time would wake this thread on every step. Stream intervals below are still counted in simulated
+		// time, but each stream is sent at most once per pass, so at high speed its messages are up to
+		// (loop delay x speed) of flight time apart.
+		//
+		// ULog streaming is the exception: its queue of 16 messages is emptied once per pass and nothing
+		// waits for that, so it keeps the simulated-time sleep and its passes per second of flight.
+		if (_mavlink_ulog.load() != nullptr) {
+			px4_usleep(_main_loop_delay);
+
+		} else {
+			system_usleep(_main_loop_delay);
+		}
+
+#else
 		px4_usleep(_main_loop_delay);
+#endif
 
 		if (!should_transmit()) {
 			check_requested_subscriptions();

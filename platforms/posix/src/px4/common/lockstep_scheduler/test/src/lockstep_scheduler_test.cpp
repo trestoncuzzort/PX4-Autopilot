@@ -1,46 +1,12 @@
 #include <lockstep_scheduler/lockstep_scheduler.h>
 #include <gtest/gtest.h>
+#include <mutex>
 #include <thread>
+#include <vector>
 #include <atomic>
 #include <random>
 #include <iostream>
-#include <functional>
 #include <chrono>
-
-class TestThread
-{
-public:
-	TestThread(const std::function<void()> &f)
-		: _f(f)
-	{
-		_thread = std::thread(std::bind(&TestThread::execute, this));
-	}
-
-	void join(LockstepScheduler &ls)
-	{
-		// The unit-tests do not reflect the real usage, where
-		// set_absolute_time() is called regularly and can do some
-		// cleanup tasks. We simulate that here by waiting until
-		// the given task returns (which is expected to happen quickly)
-		// and then call set_absolute_time(), which can do the cleanup,
-		// and _thread can then exit as well.
-		while (!_done) {
-			std::this_thread::yield(); // usleep is too slow here
-		}
-
-		ls.set_absolute_time(ls.get_absolute_time());
-		_thread.join();
-	}
-private:
-	void execute()
-	{
-		_f();
-		_done = true;
-	}
-	std::function<void()> _f;
-	std::atomic<bool> _done{false};
-	std::thread _thread;
-};
 
 constexpr uint64_t some_time_us = 12345678;
 
@@ -69,7 +35,7 @@ void test_condition_timing_out()
 	// The thread that calls cond_timedwait must also lock the mutex,
 	// otherwise set_absolute_time() would re-lock the main thread's
 	// own mutex in its broadcast phase, causing a deadlock.
-	TestThread thread([&ls, &cond, &lock, &should_have_timed_out]() {
+	std::thread thread([&ls, &cond, &lock, &should_have_timed_out]() {
 		pthread_mutex_lock(&lock);
 		EXPECT_EQ(ls.cond_timedwait(&cond, &lock, some_time_us + 1000), ETIMEDOUT);
 		EXPECT_TRUE(should_have_timed_out);
@@ -81,7 +47,7 @@ void test_condition_timing_out()
 	should_have_timed_out = true;
 	ls.set_absolute_time(some_time_us + 1500);
 
-	thread.join(ls);
+	thread.join();
 
 	pthread_mutex_destroy(&lock);
 	pthread_cond_destroy(&cond);
@@ -105,7 +71,7 @@ void test_locked_semaphore_getting_unlocked()
 
 	// The thread locks the mutex itself (POSIX requires the calling thread
 	// to own the mutex passed to pthread_cond_wait).
-	TestThread thread([&ls, &cond, &lock, &thread_locked]() {
+	std::thread thread([&ls, &cond, &lock, &thread_locked]() {
 		pthread_mutex_lock(&lock);
 		thread_locked = true;
 		ls.set_absolute_time(some_time_us + 500);
@@ -124,7 +90,7 @@ void test_locked_semaphore_getting_unlocked()
 	pthread_cond_broadcast(&cond);
 	pthread_mutex_unlock(&lock);
 
-	thread.join(ls);
+	thread.join();
 
 	pthread_mutex_destroy(&lock);
 	pthread_cond_destroy(&cond);
@@ -151,7 +117,7 @@ public:
 
 	void run()
 	{
-		_thread = std::make_shared<TestThread>([this]() {
+		_thread = std::make_shared<std::thread>([this]() {
 			pthread_mutex_lock(&_lock);
 			_thread_ready = true;
 			_result = _ls.cond_timedwait(&_cond, &_lock, _timeout);
@@ -189,13 +155,13 @@ public:
 			pthread_mutex_unlock(&_lock);
 			_is_done = true;
 			// We can be sure that this triggers.
-			_thread->join(_ls);
+			_thread->join();
 			EXPECT_EQ(_result, 0);
 		}
 
 		else if (timeout_reached) {
 			_is_done = true;
-			_thread->join(_ls);
+			_thread->join();
 			EXPECT_EQ(_result, ETIMEDOUT);
 		}
 	}
@@ -210,7 +176,7 @@ private:
 	std::atomic<bool> _is_done{false};
 	std::atomic<bool> _thread_ready{false};
 	std::atomic<int> _result {INITIAL_RESULT};
-	std::shared_ptr<TestThread> _thread{};
+	std::shared_ptr<std::thread> _thread{};
 };
 
 int random_number(int min, int max)
@@ -315,7 +281,7 @@ void test_usleep()
 
 	std::atomic<Step> step{Step::Init};
 
-	TestThread thread([&step, &ls]() {
+	std::thread thread([&step, &ls]() {
 		step = Step::ThreadStarted;
 
 		WAIT_FOR(step == Step::BeforeUsleep);
@@ -333,7 +299,325 @@ void test_usleep()
 
 	EXPECT_EQ(ls.usleep_until(some_time_us + 1000), 0);
 	EXPECT_EQ(step, Step::UsleepTriggered);
-	thread.join(ls);
+	thread.join();
+}
+
+// Waiters keep their lock and cond on the stack and are woken by time and by another signaler at the same moment.
+// This is the case where the time master has selected a waiter while something else wakes it. Run under ASan or
+// TSan, it catches the time master touching a lock or cond after the waiter has returned and destroyed them.
+TEST(LockstepScheduler, StackWaitsWithCompetingSignaler)
+{
+	LockstepScheduler ls;
+	ls.set_absolute_time(some_time_us);
+
+	struct Slot {
+		std::mutex mutex;
+		pthread_mutex_t *lock{nullptr};
+		pthread_cond_t *cond{nullptr};
+	};
+
+	static constexpr int num_waiters = 8;
+	static constexpr unsigned min_ticks = 20000;
+	Slot slots[num_waiters];
+	std::atomic<bool> stop{false};
+	std::atomic<bool> joined{false};
+	std::atomic<uint64_t> completed{0};
+
+	std::thread ticker([&ls, &joined]() {
+		uint64_t time_us = some_time_us;
+
+		while (!joined) {
+			time_us += 2;
+			ls.set_absolute_time(time_us);
+		}
+	});
+
+	std::thread signaler([&slots, &stop]() {
+		while (!stop) {
+			for (Slot &slot : slots) {
+				std::lock_guard<std::mutex> guard(slot.mutex);
+
+				if (slot.lock) {
+					pthread_mutex_lock(slot.lock);
+					pthread_cond_broadcast(slot.cond);
+					pthread_mutex_unlock(slot.lock);
+				}
+			}
+		}
+	});
+
+	std::vector<std::thread> waiters;
+
+	for (int i = 0; i < num_waiters; ++i) {
+		waiters.emplace_back([&ls, &slots, &stop, &completed, i]() {
+			while (!stop) {
+				pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+				pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+
+				{
+					std::lock_guard<std::mutex> guard(slots[i].mutex);
+					slots[i].lock = &lock;
+					slots[i].cond = &cond;
+				}
+
+				pthread_mutex_lock(&lock);
+				const int result = ls.cond_timedwait(&cond, &lock, ls.get_absolute_time() + 1 + (i % 3));
+				EXPECT_TRUE(result == 0 || result == ETIMEDOUT);
+				pthread_mutex_unlock(&lock);
+
+				{
+					std::lock_guard<std::mutex> guard(slots[i].mutex);
+					slots[i].lock = nullptr;
+					slots[i].cond = nullptr;
+				}
+
+				pthread_mutex_destroy(&lock);
+				pthread_cond_destroy(&cond);
+				++completed;
+			}
+		});
+	}
+
+	while (completed < min_ticks) {
+		std::this_thread::yield();
+	}
+
+	stop = true;
+	signaler.join();
+
+	// The ticker keeps running until the waiters have ended, so that their exit also races with the time master.
+	for (std::thread &waiter : waiters) {
+		waiter.join();
+	}
+
+	joined = true;
+	ticker.join();
+
+	EXPECT_GE(completed, min_ticks);
+}
+
+// Lets a test see how far set_absolute_time() has got, instead of guessing from a sleep.
+class LockstepSchedulerTestPeer
+{
+public:
+	static int selected_waiters(LockstepScheduler &ls)
+	{
+		std::lock_guard<std::mutex> guard(ls._timed_waits_mutex);
+		int count = 0;
+
+		for (LockstepScheduler::TimedWait *entry = ls._timed_waits; entry != nullptr; entry = entry->next) {
+			if (entry->signal_pending) {
+				++count;
+			}
+		}
+
+		return count;
+	}
+};
+
+// One waiter's lock is held so that the time master stops partway through signaling. A second waiter, selected but not
+// signaled yet, is woken by someone else. It must not return, because the time master still holds pointers to its lock
+// and cond. Entries are signaled in the order they registered, so the first waiter here blocks the second.
+TEST(LockstepScheduler, SelectedWaiterWokenByOtherSignalerWaitsForSignalPhase)
+{
+	LockstepScheduler ls;
+	ls.set_absolute_time(some_time_us);
+	const uint64_t deadline = some_time_us + 1000;
+
+	pthread_mutex_t first_lock = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t first_cond = PTHREAD_COND_INITIALIZER;
+	pthread_mutex_t second_lock = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t second_cond = PTHREAD_COND_INITIALIZER;
+	std::atomic<bool> first_ready{false};
+	std::atomic<bool> second_ready{false};
+	std::atomic<bool> second_returned{false};
+
+	std::thread first([&]() {
+		pthread_mutex_lock(&first_lock);
+		first_ready = true;
+		EXPECT_EQ(ls.cond_timedwait(&first_cond, &first_lock, deadline), ETIMEDOUT);
+		pthread_mutex_unlock(&first_lock);
+	});
+
+	while (!first_ready) { std::this_thread::yield(); }
+
+	// Taking the lock proves the first waiter is inside its wait. Keep holding it to stall the time master there.
+	pthread_mutex_lock(&first_lock);
+
+	std::thread second([&]() {
+		pthread_mutex_lock(&second_lock);
+		second_ready = true;
+		ls.cond_timedwait(&second_cond, &second_lock, deadline);
+		second_returned = true;
+		pthread_mutex_unlock(&second_lock);
+	});
+
+	while (!second_ready) { std::this_thread::yield(); }
+
+	pthread_mutex_lock(&second_lock);
+	pthread_mutex_unlock(&second_lock);
+
+	std::thread time_master([&]() { ls.set_absolute_time(deadline); });
+
+	// Wait until both are selected and the time master is stalled on the first waiter's lock.
+	const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+
+	while (LockstepSchedulerTestPeer::selected_waiters(ls) < 2 && std::chrono::steady_clock::now() < give_up) {
+		std::this_thread::yield();
+	}
+
+	EXPECT_EQ(LockstepSchedulerTestPeer::selected_waiters(ls), 2);
+
+	pthread_mutex_lock(&second_lock);
+	pthread_cond_broadcast(&second_cond);
+	pthread_mutex_unlock(&second_lock);
+
+	// Long enough for a wrongly released waiter to get through. A correct one waits regardless of this time.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	EXPECT_FALSE(second_returned);
+
+	pthread_mutex_unlock(&first_lock);
+	time_master.join();
+
+	std::atomic<bool> joined{false};
+	std::thread cleaner([&]() {
+		uint64_t time_us = deadline;
+
+		while (!joined) {
+			ls.set_absolute_time(++time_us);
+			std::this_thread::yield();
+		}
+	});
+
+	first.join();
+	second.join();
+	joined = true;
+	cleaner.join();
+
+	EXPECT_TRUE(second_returned);
+	pthread_mutex_destroy(&first_lock);
+	pthread_cond_destroy(&first_cond);
+	pthread_mutex_destroy(&second_lock);
+	pthread_cond_destroy(&second_cond);
+}
+
+namespace
+{
+struct CancelledWaiter {
+	LockstepScheduler *ls{nullptr};
+	uint64_t deadline{0};
+	pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+	std::atomic<bool> ready{false};
+	std::atomic<bool> returned{false};
+	std::atomic<bool> unwound{false};
+};
+
+void cancelled_waiter_unwound(void *arg)
+{
+	static_cast<CancelledWaiter *>(arg)->unwound = true;
+}
+
+// A plain function rather than a lambda in std::thread: cancellation unwinds the stack, and must not
+// meet a noexcept boundary on the way.
+void *cancelled_waiter_main(void *arg)
+{
+	CancelledWaiter *waiter = static_cast<CancelledWaiter *>(arg);
+	pthread_cleanup_push(cancelled_waiter_unwound, waiter);
+	pthread_mutex_lock(&waiter->lock);
+	waiter->ready = true;
+	waiter->ls->cond_timedwait(&waiter->cond, &waiter->lock, waiter->deadline);
+	waiter->returned = true;
+	pthread_mutex_unlock(&waiter->lock);
+	// Take the held-back cancellation here, not in a destructor at thread exit.
+	pthread_testcancel();
+	pthread_cleanup_pop(0);
+	return nullptr;
+}
+} // namespace
+
+// As above, but the second waiter is also cancelled while it waits for the time master. The wait is a sleep, which
+// is a cancellation point. The waiter must not unwind there: the time master still has to lock that waiter's lock.
+TEST(LockstepScheduler, SelectedWaiterIsNotCancelledDuringSignalPhase)
+{
+	LockstepScheduler ls;
+	ls.set_absolute_time(some_time_us);
+	const uint64_t deadline = some_time_us + 1000;
+
+	pthread_mutex_t first_lock = PTHREAD_MUTEX_INITIALIZER;
+	pthread_cond_t first_cond = PTHREAD_COND_INITIALIZER;
+	std::atomic<bool> first_ready{false};
+
+	std::thread first([&]() {
+		pthread_mutex_lock(&first_lock);
+		first_ready = true;
+		EXPECT_EQ(ls.cond_timedwait(&first_cond, &first_lock, deadline), ETIMEDOUT);
+		pthread_mutex_unlock(&first_lock);
+	});
+
+	while (!first_ready) { std::this_thread::yield(); }
+
+	// Taking the lock proves the first waiter is inside its wait. Keep holding it to stall the time master there.
+	pthread_mutex_lock(&first_lock);
+
+	CancelledWaiter second;
+	second.ls = &ls;
+	second.deadline = deadline;
+	pthread_t second_thread;
+	ASSERT_EQ(pthread_create(&second_thread, nullptr, cancelled_waiter_main, &second), 0);
+
+	while (!second.ready) { std::this_thread::yield(); }
+
+	pthread_mutex_lock(&second.lock);
+	pthread_mutex_unlock(&second.lock);
+
+	std::thread time_master([&]() { ls.set_absolute_time(deadline); });
+
+	const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+
+	while (LockstepSchedulerTestPeer::selected_waiters(ls) < 2 && std::chrono::steady_clock::now() < give_up) {
+		std::this_thread::yield();
+	}
+
+	EXPECT_EQ(LockstepSchedulerTestPeer::selected_waiters(ls), 2);
+
+	// Wake the second waiter into its wait for the time master, then cancel it there.
+	pthread_mutex_lock(&second.lock);
+	pthread_cond_broadcast(&second.cond);
+	pthread_mutex_unlock(&second.lock);
+	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	EXPECT_EQ(pthread_cancel(second_thread), 0);
+
+	// Long enough for a cancellation to take effect in the sleep. A correct waiter holds it back regardless of this time.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	EXPECT_FALSE(second.unwound);
+	EXPECT_FALSE(second.returned);
+
+	pthread_mutex_unlock(&first_lock);
+	time_master.join();
+
+	std::atomic<bool> joined{false};
+	std::thread cleaner([&]() {
+		uint64_t time_us = deadline;
+
+		while (!joined) {
+			ls.set_absolute_time(++time_us);
+			std::this_thread::yield();
+		}
+	});
+
+	first.join();
+	EXPECT_EQ(pthread_join(second_thread, nullptr), 0);
+	joined = true;
+	cleaner.join();
+
+	// The waiter got out of cond_timedwait() and released its lock before the cancellation acted.
+	EXPECT_TRUE(second.returned);
+	EXPECT_TRUE(second.unwound);
+	pthread_mutex_destroy(&first_lock);
+	pthread_cond_destroy(&first_cond);
+	pthread_mutex_destroy(&second.lock);
+	pthread_cond_destroy(&second.cond);
 }
 
 TEST(LockstepScheduler, All)
@@ -346,4 +630,70 @@ TEST(LockstepScheduler, All)
 		test_usleep();
 		test_multiple_semaphores_waiting();
 	}
+}
+
+// Threads that have waited have to be able to end while the time stands still
+class LockstepSchedulerThreadEnd : public ::testing::Test
+{
+public:
+	void SetUp() override
+	{
+		_ls.set_absolute_time(some_time_us);
+
+		// GIVEN: a thread that waits with a timeout
+		_thread = std::thread([this]() {
+			pthread_mutex_lock(&_lock);
+			_thread_locked = true;
+			_ls.cond_timedwait(&_cond, &_lock, some_time_us + 1000);
+			pthread_mutex_unlock(&_lock);
+		});
+
+		WAIT_FOR(_thread_locked);
+		pthread_mutex_lock(&_lock); // the thread holds it until it waits
+		pthread_mutex_unlock(&_lock);
+	}
+
+	bool thread_ends()
+	{
+		std::atomic<bool> ended{false};
+		std::thread joiner([&]() {
+			_thread.join();
+			ended = true;
+		});
+
+		for (int i = 0; i < 2000 && !ended; ++i) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+
+		const bool ret = ended;
+		_ls.set_absolute_time(some_time_us + 2000); // lets the thread go if it could not end
+		joiner.join();
+		return ret;
+	}
+
+	LockstepScheduler _ls;
+	std::thread _thread;
+	std::atomic<bool> _thread_locked{false};
+	pthread_cond_t _cond = PTHREAD_COND_INITIALIZER;
+	pthread_mutex_t _lock = PTHREAD_MUTEX_INITIALIZER;
+};
+
+TEST_F(LockstepSchedulerThreadEnd, AfterTimeout)
+{
+	// WHEN: the time reaches the timeout and then stands still
+	_ls.set_absolute_time(some_time_us + 1000);
+
+	// THEN: the thread can end
+	EXPECT_TRUE(thread_ends());
+}
+
+TEST_F(LockstepSchedulerThreadEnd, AfterCancellation)
+{
+	// WHEN: the thread is cancelled while it waits
+	pthread_cancel(_thread.native_handle());
+
+	// THEN: the thread can end, and nobody has to wait for its mutex
+	EXPECT_TRUE(thread_ends());
+	EXPECT_EQ(pthread_mutex_trylock(&_lock), 0);
+	pthread_mutex_unlock(&_lock);
 }

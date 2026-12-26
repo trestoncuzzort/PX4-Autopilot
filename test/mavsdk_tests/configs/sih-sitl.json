@@ -6,6 +6,20 @@
     [
         {
             "model": "quadx",
+            "test_filter": "sih_lockstep",
+            "timeout_min": 1
+        },
+        {
+            "model": "quadx",
+            "test_filter": "sih_lockstep",
+            "timeout_min": 1,
+            "env": {
+                "PX4_PARAM_EKF2_EN": 0,
+                "PX4_PARAM_ATT_EN": 1
+            }
+        },
+        {
+            "model": "quadx",
             "test_filter": "multicopter or offboard or offboard_attitude",
             "timeout_min": 10
         },
@@ -16,6 +30,14 @@
             "env": {
                 "PX4_PARAM_EKF2_EN": 0,
                 "PX4_PARAM_ATT_EN": 1
+            }
+        },
+        {
+            "model": "quadx",
+            "test_filter": "no_estimator",
+            "timeout_min": 2,
+            "env": {
+                "PX4_PARAM_EKF2_EN": 0
             }
         },
         {
