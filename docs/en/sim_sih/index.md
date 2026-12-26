@@ -120,7 +120,8 @@ PX4_SIM_SPEED_FACTOR=10 make px4_sitl_sih sihsim_quadx
 ```
 
 The speed factor is a requested pacing limit.
-Invalid speed factors produce a warning and use normal speed (`1`).
+The SIH loop warns about an invalid speed factor and paces at normal speed (`1`).
+The startup script still scales its failsafe timeouts from the value as given, so correct the value rather than rely on this.
 The achieved rate depends on the host, active modules, and logging load.
 Increasing it does not change the physics timestep or guarantee that the host reaches the requested rate.
 A requested speed below what the host can reach is held to that speed, and the `simulator_sih status` command reports the speed achieved.
@@ -179,7 +180,9 @@ PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_INLINE=1 PX4_SIM_SPEED_FACTOR=100 make px4_si
 ```
 
 The setting implies the single work queue, with the same limits: it does not model flight hardware scheduling, so do not use it to evaluate timing.
-It applies only to SIH running as SITL and is off unless the value is exactly `1`.
+Running work on the simulator thread applies only to SIH running as SITL.
+The single work queue that the setting implies applies to every lockstep simulation, so unset the variable before running another simulator.
+The setting is off unless the value is exactly `1`.
 
 #### Running Several Simulations
 
