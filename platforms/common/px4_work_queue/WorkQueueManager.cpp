@@ -107,6 +107,9 @@ FindWorkQueueByName(const char *name)
 }
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
+static constexpr uint16_t SINGLE_QUEUE_STACK_SIZE = 60000; // has to hold the deepest work item of every queue
+static constexpr wq_config_t single_queue{"wq:single", SINGLE_QUEUE_STACK_SIZE, 0};
+
 /**
  * With PX4_SIM_WQ_SINGLE=1, every work item runs on one thread, in the order it was scheduled.
  *
@@ -117,15 +120,20 @@ FindWorkQueueByName(const char *name)
  */
 static const wq_config_t &SelectWorkQueue(const wq_config_t &requested_wq)
 {
-	static constexpr uint16_t SINGLE_QUEUE_STACK_SIZE = 60000; // has to hold the deepest work item of every queue
-	static constexpr wq_config_t single_queue{"wq:single", SINGLE_QUEUE_STACK_SIZE, 0};
 	static const char *const setting = getenv("PX4_SIM_WQ_SINGLE");
 	static const bool use_single_queue = (setting != nullptr && strcmp(setting, "1") == 0) || WorkQueueInlineRequested();
 
 	return use_single_queue ? single_queue : requested_wq;
 }
 
+// The queue that the time master runs. Like every queue it lives on its worker thread's stack and goes when
+// that thread ends: when it is asked to stop, or when its last work item detaches. The time master holds
+// _inline_mutex while it runs the queue, and a worker takes it to withdraw its queue before the queue goes,
+// so the time master never runs a queue that is gone.
+static pthread_mutex_t _inline_mutex = PTHREAD_MUTEX_INITIALIZER;
 static WorkQueue *_inline_wq{nullptr};
+static bool _inline_active{false};
+static pthread_t _inline_time_master{};
 
 bool WorkQueueInlineRequested()
 {
@@ -136,20 +144,61 @@ bool WorkQueueInlineRequested()
 
 bool WorkQueueInlineStart()
 {
-	// any configuration: SelectWorkQueue maps all of them to the single queue
-	_inline_wq = WorkQueueFindOrCreate(wq_configurations::hp_default);
-
-	if (_inline_wq == nullptr) {
+	// Create the queue if no module has yet. Any configuration: SelectWorkQueue maps all of them to the single queue.
+	if (WorkQueueFindOrCreate(wq_configurations::hp_default) == nullptr) {
 		return false;
 	}
 
-	_inline_wq->HandOverToTimeMaster();
+	LockGuard lg{_inline_mutex};
+	_inline_active = true;
+	_inline_time_master = pthread_self();
+
+	// Looked up again with the lock held. A worker that ends takes its queue off the list with this lock, so
+	// a queue found here stays until the lock is released. If the queue has ended since it was created, the
+	// next one hands itself over when its worker starts.
+	WorkQueue *wq = FindWorkQueueByName(single_queue.name);
+
+	if (wq != nullptr && _inline_wq == nullptr) {
+		wq->HandOverToTimeMaster(_inline_time_master);
+		_inline_wq = wq;
+	}
+
 	return true;
 }
 
 void WorkQueueInlineRun()
 {
-	_inline_wq->RunPending();
+	LockGuard lg{_inline_mutex};
+
+	if (_inline_wq != nullptr) {
+		_inline_wq->RunPending();
+	}
+}
+
+// Called by a worker when its queue is on the list, before it runs any work.
+static void WorkQueueInlineCreated(WorkQueue &wq)
+{
+	LockGuard lg{_inline_mutex};
+
+	// The queue before this one has ended, and the time master runs work: it runs this queue from the start.
+	if (_inline_active && _inline_wq == nullptr && strcmp(wq.get_name(), single_queue.name) == 0) {
+		wq.HandOverToTimeMaster(_inline_time_master);
+		_inline_wq = &wq;
+	}
+}
+
+// Called by a worker when its queue has ended. Takes the queue off the list.
+static void WorkQueueInlineEnded(WorkQueue &wq)
+{
+	// Waits here while the time master runs the queue's work.
+	LockGuard lg{_inline_mutex};
+
+	if (_inline_wq == &wq) {
+		_inline_wq = nullptr;
+	}
+
+	// With the lock held, so that WorkQueueInlineStart() cannot find a queue that is about to go.
+	_wq_manager_wqs_list->remove(&wq);
 }
 #endif // ENABLE_LOCKSTEP_SCHEDULER
 
@@ -335,10 +384,18 @@ WorkQueueRunner(void *context)
 	// add to work queue list
 	_wq_manager_wqs_list->add(&wq);
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	WorkQueueInlineCreated(wq);
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 	wq.Run();
 
 	// remove from work queue list
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	WorkQueueInlineEnded(wq);
+#else
 	_wq_manager_wqs_list->remove(&wq);
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 
 	return nullptr;
 }
