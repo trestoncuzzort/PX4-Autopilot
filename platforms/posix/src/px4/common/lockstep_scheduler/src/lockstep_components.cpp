@@ -42,19 +42,14 @@
 #include <px4_platform_common/tasks.h>
 #include <limits.h>
 
-LockstepComponents::LockstepComponents(bool no_cleanup_on_destroy)
-	: _no_cleanup_on_destroy(no_cleanup_on_destroy)
+LockstepComponents::LockstepComponents()
 {
 }
 
 LockstepComponents::~LockstepComponents()
 {
-	// Trying to destroy a condition variable with threads currently blocked on it results in undefined behavior.
-	// Therefore we allow the caller not to cleanup and let the OS take care of that.
-	if (!_no_cleanup_on_destroy) {
-		pthread_cond_destroy(&_condition);
-		pthread_mutex_destroy(&_mutex);
-	}
+	pthread_cond_destroy(&_condition);
+	pthread_mutex_destroy(&_mutex);
 }
 
 int LockstepComponents::register_component()

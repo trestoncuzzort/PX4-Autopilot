@@ -44,7 +44,7 @@
 class LockstepComponents
 {
 public:
-	LockstepComponents(bool no_cleanup_on_destroy = false);
+	LockstepComponents();
 	~LockstepComponents();
 
 	/**
@@ -67,8 +67,6 @@ public:
 	void wait_for_components();
 
 private:
-	const bool _no_cleanup_on_destroy;
-
 	pthread_mutex_t _mutex = PTHREAD_MUTEX_INITIALIZER;
 	pthread_cond_t _condition = PTHREAD_COND_INITIALIZER;
 
