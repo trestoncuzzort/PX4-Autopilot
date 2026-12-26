@@ -292,6 +292,13 @@ void Sih::lockstep_loop()
 	}
 
 	px4_lockstep_unregister_component(_lockstep_component);
+
+	if (run_work_inline) {
+		// This thread ends: timers and work items run on their own threads again, as they do when SIH
+		// stops with the default settings.
+		px4_lockstep_release_timers();
+		px4::WorkQueueInlineStop();
+	}
 }
 #endif
 

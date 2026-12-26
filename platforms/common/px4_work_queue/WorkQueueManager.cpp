@@ -175,6 +175,17 @@ void WorkQueueInlineRun()
 	}
 }
 
+void WorkQueueInlineStop()
+{
+	LockGuard lg{_inline_mutex};
+	_inline_active = false;
+
+	if (_inline_wq != nullptr) {
+		_inline_wq->HandBackToWorker();
+		_inline_wq = nullptr;
+	}
+}
+
 // Called by a worker when its queue is on the list, before it runs any work.
 static void WorkQueueInlineCreated(WorkQueue &wq)
 {

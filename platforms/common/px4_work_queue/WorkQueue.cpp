@@ -264,8 +264,31 @@ void WorkQueue::HandOverToTimeMaster(pthread_t time_master)
 
 	px4_lockstep_unregister_component(_lockstep_component);
 	_lockstep_component = -1;
+	_worker_tid = _runner_tid;
 	_runner_tid = time_master;
 	work_unlock();
+}
+
+void WorkQueue::HandBackToWorker()
+{
+	work_lock();
+
+	if (!_run_by_time_master.load()) {
+		work_unlock();
+		return;
+	}
+
+	_run_by_time_master.store(false);
+	_runner_tid = _worker_tid;
+
+	// as in Add(): work that is queued holds the time back until the worker has run it
+	if (!_q.empty() && _lockstep_component == -1) {
+		_lockstep_component = px4_lockstep_register_component();
+	}
+
+	work_unlock();
+
+	SignalWorkerThread();
 }
 
 void WorkQueue::RunPending()

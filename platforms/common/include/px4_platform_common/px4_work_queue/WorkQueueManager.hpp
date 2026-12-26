@@ -115,6 +115,9 @@ bool WorkQueueInlineStart();
 
 /** Called by the time master to run all queued work on its own thread. */
 void WorkQueueInlineRun();
+
+/** Called by the time master when it stops: the worker thread runs the work again. */
+void WorkQueueInlineStop();
 #endif // ENABLE_LOCKSTEP_SCHEDULER
 
 /**

@@ -571,6 +571,19 @@ void px4_lockstep_run_timers()
 	}
 }
 
+void px4_lockstep_release_timers()
+{
+	hrt_lock();
+
+	if (_hrt_run_by_time_master) {
+		_hrt_run_by_time_master = false;
+		// puts the timer work back on its queue, for the next deadline
+		hrt_call_reschedule();
+	}
+
+	hrt_unlock();
+}
+
 int px4_lockstep_register_component()
 {
 	return lockstep_scheduler.components().register_component();
