@@ -50,7 +50,7 @@ using px4::logger::LogType;
 using px4::logger::LogWriterFile;
 using namespace std::chrono_literals;
 
-class LogWriterFileTest : public ::testing::Test
+class LogWriterFileFlushTest : public ::testing::Test
 {
 protected:
 	void SetUp() override
@@ -166,7 +166,7 @@ private:
 	bool _running{false};
 };
 
-TEST_F(LogWriterFileTest, StopFlushesDataAppendedDuringWrite)
+TEST_F(LogWriterFileFlushTest, StopFlushesDataAppendedDuringWrite)
 {
 	std::vector<uint8_t> first(2 * _capacity, 0x1b);
 	std::vector<uint8_t> tail(_capacity / 2, 0xab);
