@@ -22,3 +22,21 @@ parameters:
       default: 10
       min: 0
       max: 50
+    SIM_GPS_P_NOISE:
+      description:
+        short: simulated GPS position noise scale
+        long: Multiplies the time-correlated position error. The reported accuracy does not follow it.
+          Set to 0 to disable.
+      type: float
+      default: 1.0
+      min: 0.0
+      decimal: 2
+    SIM_GPS_V_NOISE:
+      description:
+        short: simulated GPS velocity noise scale
+        long: Multiplies the time-correlated velocity error. The reported accuracy does not follow it.
+          Set to 0 to disable.
+      type: float
+      default: 1.0
+      min: 0.0
+      decimal: 2

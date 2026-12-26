@@ -107,7 +107,7 @@ void SensorAirspeedSim::Run()
 		const float air_density = AIR_DENSITY_MSL / density_ratio;
 
 		// calculate differential pressure + noise in hPa
-		const float diff_pressure_noise = (float)math::generate_wgn() * 0.01f;
+		const float diff_pressure_noise = _noise.sample() * (math::max(_param_sim_arsp_noise.get(), 0.f) * 0.01f); // Pa to hPa
 		float diff_pressure = sign(body_velocity(0)) * 0.005f * air_density  * body_velocity(0) * body_velocity(
 					      0) + diff_pressure_noise;
 

@@ -37,8 +37,6 @@
 
 #include "SihImu.hpp"
 
-#include <mathlib/math/WhiteGaussianNoise.hpp>
-
 #include <stdio.h>
 
 using matrix::Vector3f;
@@ -66,10 +64,20 @@ SihImu::SihImu(uint8_t instance, float temperature) :
 	_px4_accel.set_temperature(temperature);
 	_px4_gyro.set_temperature(temperature);
 
+	// four streams per instance: accel noise, accel bias, gyro noise, gyro bias
+	const uint32_t seed = simulation::noise_seed();
+	const uint32_t stream = static_cast<uint32_t>(simulation::NoiseStream::ImuFirst) + 4u * instance;
+
 #if defined(CONFIG_SIMULATOR_SIH_IMU_ERROR_MODEL)
+	_accel_error.model.seed(seed, stream);
+	_gyro_error.model.seed(seed, stream + 2u);
+
 	// finding the parameters marks them used, so only the simulated IMUs show theirs
 	_accel_error.find_parameters("ACC", instance);
 	_gyro_error.find_parameters("GYR", instance);
+#else
+	_accel_noise.reset(seed, stream);
+	_gyro_noise.reset(seed, stream + 2u);
 #endif
 }
 
@@ -87,8 +95,8 @@ void SihImu::update(hrt_abstime timestamp, float dt, const Vector3f &specific_fo
 	const Vector3f accel = specific_force_B + _accel_error.model.sample(dt);
 	const Vector3f gyro = angular_rate_B + _gyro_error.model.sample(dt);
 #else
-	const Vector3f accel = specific_force_B + math::noiseGauss3f(0.1f, 0.1f, 0.1f);
-	const Vector3f gyro = angular_rate_B + math::noiseGauss3f(0.01f, 0.01f, 0.01f);
+	const Vector3f accel = specific_force_B + _accel_noise.vector(0.1f, 0.1f, 0.1f);
+	const Vector3f gyro = angular_rate_B + _gyro_noise.vector(0.01f, 0.01f, 0.01f);
 #endif
 
 	_px4_accel.update(timestamp, accel(0), accel(1), accel(2));

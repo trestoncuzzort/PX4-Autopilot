@@ -38,7 +38,6 @@
 #include "ImuErrorModel.hpp"
 
 #include <mathlib/math/Functions.hpp>
-#include <mathlib/math/WhiteGaussianNoise.hpp>
 
 using matrix::Vector3f;
 
@@ -61,6 +60,12 @@ float one_minus_exp_neg(float x)
 
 } // namespace
 
+void ImuErrorModel::seed(uint32_t seed, uint32_t stream)
+{
+	_white_noise.reset(seed, stream);
+	_bias_noise.reset(seed, stream + 1);
+}
+
 void ImuErrorModel::configure(float noise_density, float bias_std, float bias_tau)
 {
 	_noise_density = math::max(noise_density, 0.f);
@@ -72,7 +77,7 @@ void ImuErrorModel::configure(float noise_density, float bias_std, float bias_ta
 		_bias.zero();
 
 	} else if (_bias_std <= 0.f) {
-		_bias = math::noiseGauss3f(bias_std, bias_std, bias_std);
+		_bias = _bias_noise.vector(bias_std, bias_std, bias_std);
 
 	} else {
 		_bias *= bias_std / _bias_std;
@@ -91,10 +96,10 @@ Vector3f ImuErrorModel::sample(float dt)
 		// bias += -(1 - phi) * bias + bias_std * sqrt(1 - phi^2) * w, with phi = exp(-dt / tau)
 		const float one_minus_phi = one_minus_exp_neg(dt / _bias_tau);
 		const float drive_std = _bias_std * sqrtf(one_minus_exp_neg(2.f * dt / _bias_tau));
-		_bias += -one_minus_phi * _bias + math::noiseGauss3f(drive_std, drive_std, drive_std);
+		_bias += -one_minus_phi * _bias + _bias_noise.vector(drive_std, drive_std, drive_std);
 	}
 
 	// a white noise density integrated over dt: the standard deviation of a sample scales with 1/sqrt(dt)
 	const float noise_std = _noise_density / sqrtf(dt);
-	return _bias + math::noiseGauss3f(noise_std, noise_std, noise_std);
+	return _bias + _white_noise.vector(noise_std, noise_std, noise_std);
 }

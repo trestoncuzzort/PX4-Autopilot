@@ -39,6 +39,7 @@
 #pragma once
 
 #include <matrix/matrix/math.hpp>
+#include <modules/simulation/SensorNoise.hpp>
 
 /**
  * Sensor error made of white noise and a drifting bias, independent on each axis.
@@ -50,6 +51,13 @@
 class ImuErrorModel
 {
 public:
+	/**
+	 * Restart the random streams of this model, each sensor needs its own to be independent of the others.
+	 * The white noise draws from stream and the bias from stream + 1, so enabling the bias leaves the
+	 * white noise sequence as it is. Call it before configure(), which draws the initial bias.
+	 */
+	void seed(uint32_t seed, uint32_t stream);
+
 	/**
 	 * Set the error parameters. A changed bias standard deviation rescales the current bias,
 	 * or draws it from the steady-state distribution when the bias was disabled.
@@ -75,4 +83,6 @@ private:
 	float _bias_std{0.f}; // the standard deviation _bias is currently scaled to
 	float _bias_tau{1.f};
 	matrix::Vector3f _bias{};
+	simulation::GaussianNoise _white_noise{0, 0};
+	simulation::GaussianNoise _bias_noise{0, 1};
 };

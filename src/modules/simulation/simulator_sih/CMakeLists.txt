@@ -92,6 +92,8 @@ if(${PX4_BOARD_VENDOR}_${PX4_BOARD_MODEL} STREQUAL "px4_sitl")
 	endif()
 endif()
 
+px4_add_unit_gtest(SRC SensorNoiseTest.cpp LINKLIBS mathlib)
+
 px4_add_functional_gtest(SRC SihPhysicsTest.cpp
 	COMPILE_FLAGS ${SIH_TEST_COMPILE_FLAGS}
 	LINKLIBS modules__simulation__simulator_sih lat_lon_alt

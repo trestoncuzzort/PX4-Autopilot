@@ -97,8 +97,9 @@ void SensorAgpSim::Run()
 			_position_bias.zero();
 		}
 
-		const LatLonAlt measured_lla = _measured_lla + Vector3f(math::generate_wgn() * 2.f, math::generate_wgn() * 2.f,
-					       math::generate_wgn() * 0.5f);
+		const float noise_std_h = math::max(_param_sim_agp_noise_h.get(), 0.f);
+		const float noise_std_v = math::max(_param_sim_agp_noise_v.get(), 0.f);
+		const LatLonAlt measured_lla = _measured_lla + _noise.vector(noise_std_h, noise_std_h, noise_std_v);
 
 		aux_global_position_s sample{};
 

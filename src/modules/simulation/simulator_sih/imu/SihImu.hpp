@@ -42,6 +42,7 @@
 #include <lib/drivers/accelerometer/PX4Accelerometer.hpp>
 #include <lib/drivers/gyroscope/PX4Gyroscope.hpp>
 #include <matrix/matrix/math.hpp>
+#include <modules/simulation/SensorNoise.hpp>
 #include <px4_platform_common/px4_config.h>
 
 #if defined(CONFIG_SIMULATOR_SIH_IMU_ERROR_MODEL)
@@ -56,6 +57,7 @@
  *
  * With CONFIG_SIMULATOR_SIH_IMU_ERROR_MODEL the measurement errors follow ImuErrorModel, configured by
  * the SIH_ACC<i>_* and SIH_GYR<i>_* parameters of instance i. Otherwise every sample gets a fixed white noise.
+ * Either way each sensor of each instance draws from its own random stream, seeded from SIM_NOISE_SEED.
  *
  * Constructing an IMU advertises its topics and the sensors module starts a pipeline for every advertised
  * IMU, so only construct the IMUs to simulate.
@@ -103,5 +105,8 @@ private:
 
 	SensorError _accel_error{};
 	SensorError _gyro_error{};
+#else
+	simulation::GaussianNoise _accel_noise{};
+	simulation::GaussianNoise _gyro_noise{};
 #endif
 };

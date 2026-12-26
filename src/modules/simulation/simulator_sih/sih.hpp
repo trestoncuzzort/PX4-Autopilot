@@ -55,7 +55,7 @@
  */
 #pragma once
 
-#include <mathlib/math/WhiteGaussianNoise.hpp>
+#include <modules/simulation/SensorNoise.hpp>
 #include <px4_platform_common/atomic.h>
 #include <px4_platform_common/module.h>
 #include <px4_platform_common/module_params.h>
@@ -145,6 +145,12 @@ private:
 	uORB::Publication<ranging_beacon_s>      _ranging_beacon_pub{ORB_ID(ranging_beacon)};
 	uORB::Publication<esc_status_s>          _esc_status_pub{ORB_ID(esc_status)};
 	uORB::Publication<sensor_optical_flow_s> _optical_flow_pub{ORB_ID(sensor_optical_flow)};
+
+	// one random stream per simulated sensor, the IMUs have theirs in SihImu
+	simulation::SensorNoise _airspeed_noise_stream{simulation::NoiseStream::SihAirspeed};
+	simulation::SensorNoise _dist_snsr_noise_stream{simulation::NoiseStream::SihDistanceSensor};
+	simulation::SensorNoise _optical_flow_noise_stream{simulation::NoiseStream::SihOpticalFlow};
+	simulation::SensorNoise _ranging_beacon_noise_stream{simulation::NoiseStream::SihRangingBeacon};
 
 	// groundtruth
 	uORB::Publication<vehicle_angular_velocity_s> _angular_velocity_ground_truth_pub{ORB_ID(vehicle_angular_velocity_groundtruth)};
@@ -452,6 +458,7 @@ private:
 		(ParamFloat<px4::params::SIH_WIND_N>) _param_sih_wind_n,
 		(ParamFloat<px4::params::SIH_WIND_E>) _param_sih_wind_e,
 		(ParamFloat<px4::params::SIH_PLAT_VN>) _param_sih_plat_vn,
-		(ParamFloat<px4::params::SIH_RNGBC_NOISE>) _param_sih_rngbc_noise
+		(ParamFloat<px4::params::SIH_RNGBC_NOISE>) _param_sih_rngbc_noise,
+		(ParamFloat<px4::params::SIH_ARSP_NOISE>) _param_sih_arsp_noise
 	)
 };

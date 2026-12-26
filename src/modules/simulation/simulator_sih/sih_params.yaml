@@ -381,6 +381,16 @@ parameters:
       default: 0
       unit: m/s
       decimal: 1
+    SIH_ARSP_NOISE:
+      description:
+        short: True airspeed noise standard deviation
+        long: Set to 0 to disable.
+      type: float
+      default: 0.2
+      unit: m/s
+      min: 0.0
+      max: 10.0
+      decimal: 2
     SIH_RNGBC_NOISE:
       description:
         short: Ranging beacon measurement noise standard deviation

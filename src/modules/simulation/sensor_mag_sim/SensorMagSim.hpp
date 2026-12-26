@@ -33,7 +33,7 @@
 
 #pragma once
 
-#include <mathlib/math/WhiteGaussianNoise.hpp>
+#include <modules/simulation/SensorNoise.hpp>
 #include <lib/drivers/magnetometer/PX4Magnetometer.hpp>
 #include <lib/failure_injection/FailureInjection.hpp>
 #include <lib/perf/perf_counter.h>
@@ -79,6 +79,8 @@ private:
 	uORB::Subscription _vehicle_global_position_sub{ORB_ID(vehicle_global_position_groundtruth)};
 	failure_injection::Config _failure_config;
 
+	simulation::SensorNoise _noise{simulation::NoiseStream::Magnetometer};
+
 	PX4Magnetometer _px4_mag{197388, ROTATION_NONE}; // 197388: DRV_MAG_DEVTYPE_MAGSIM, BUS: 1, ADDR: 3, TYPE: SIMULATION
 
 	bool _mag_blocked{false};
@@ -95,6 +97,7 @@ private:
 	DEFINE_PARAMETERS(
 		(ParamFloat<px4::params::SIM_MAG_OFFSET_X>) _param_sim_mag_offset_x,
 		(ParamFloat<px4::params::SIM_MAG_OFFSET_Y>) _param_sim_mag_offset_y,
-		(ParamFloat<px4::params::SIM_MAG_OFFSET_Z>) _param_sim_mag_offset_z
+		(ParamFloat<px4::params::SIM_MAG_OFFSET_Z>) _param_sim_mag_offset_z,
+		(ParamFloat<px4::params::SIM_MAG_NOISE>) _param_sim_mag_noise
 	)
 };
