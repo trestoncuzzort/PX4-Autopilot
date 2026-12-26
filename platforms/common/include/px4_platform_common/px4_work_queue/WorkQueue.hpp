@@ -78,6 +78,9 @@ public:
 
 	// Run everything queued, on the calling thread, until the queue is empty.
 	void RunPending();
+
+	// Called by the time master when it stops running the work: the worker thread runs it again.
+	void HandBackToWorker();
 #endif // ENABLE_LOCKSTEP_SCHEDULER
 
 	// Thread id of the thread that runs the items: the worker, which captures
@@ -136,6 +139,7 @@ private:
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
 	int _lockstep_component {-1};
 	px4::atomic_bool _run_by_time_master{false};
+	pthread_t _worker_tid{};
 #endif // ENABLE_LOCKSTEP_SCHEDULER
 
 };

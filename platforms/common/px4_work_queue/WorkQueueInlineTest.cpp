@@ -46,6 +46,8 @@
 #include <pthread.h>
 #include <stdlib.h>
 
+#include <drivers/drv_hrt.h>
+#include <hrt_work.h>
 #include <px4_platform_common/px4_work_queue/WorkItem.hpp>
 #include <px4_platform_common/px4_work_queue/WorkQueueManager.hpp>
 #include <px4_platform_common/time.h>
@@ -55,6 +57,7 @@ namespace
 
 constexpr int WAIT_FOR_NOTHING_US = 50000; // host time in which a worker thread would have run queued work
 constexpr int WAIT_FOR_WORKER_END_US = 200000; // host time in which the worker of a stopped queue ends
+constexpr int WAIT_MAX_MS = 2000; // host time after which a wait for another thread has failed
 
 // The setting is read once, when the first work queue is looked up, and param_init() does that before the tests.
 const int inline_requested = setenv("PX4_SIM_WQ_INLINE", "1", 1);
@@ -76,6 +79,13 @@ private:
 	}
 };
 
+void advance_time()
+{
+	static std::atomic<int> seconds{1};
+	const timespec now{seconds++, 0};
+	px4_clock_settime(CLOCK_MONOTONIC, &now);
+}
+
 // Simulated time that goes on while this lives. Starting and stopping the work queue manager sleep in it.
 class RunningClock
 {
@@ -83,8 +93,7 @@ public:
 	RunningClock() : _thread([this]()
 	{
 		while (!_stop) {
-			_now.tv_sec++;
-			px4_clock_settime(CLOCK_MONOTONIC, &_now);
+			advance_time();
 			system_usleep(1000);
 		}
 	}) {}
@@ -96,17 +105,25 @@ public:
 	}
 
 private:
-	static timespec _now;
-
 	std::atomic<bool> _stop{false};
 	std::thread _thread;
 };
 
-timespec RunningClock::_now{1, 0};
+void count_call(void *calls)
+{
+	(*static_cast<std::atomic<int> *>(calls))++;
+}
 
 class WorkQueueInlineTest : public ::testing::Test
 {
 protected:
+	static void SetUpTestSuite()
+	{
+		// the timers and their thread, which the test program does not start
+		hrt_init();
+		hrt_work_queue_init();
+	}
+
 	void SetUp() override
 	{
 		ASSERT_EQ(inline_requested, 0);
@@ -118,6 +135,8 @@ protected:
 
 	void TearDown() override
 	{
+		px4::WorkQueueInlineStop();
+
 		RunningClock clock;
 		px4::WorkQueueManagerStop();
 	}
@@ -171,6 +190,67 @@ TEST_F(WorkQueueInlineTest, QueueThatEndsIsReplaced)
 
 	EXPECT_EQ(item.runs, 1);
 	EXPECT_TRUE(item.ran_on_time_master);
+}
+
+TEST_F(WorkQueueInlineTest, WorkGoesBackToTheWorker)
+{
+	RecordingWorkItem item;
+
+	// GIVEN: work that was queued while the time master ran it
+	ASSERT_TRUE(px4::WorkQueueInlineStart());
+	item.ScheduleNow();
+
+	// WHEN: the time master stops
+	px4::WorkQueueInlineStop();
+
+	// THEN: the worker thread runs it, and what is queued from then on
+	for (int ms = 0; ms < WAIT_MAX_MS && item.runs < 1; ++ms) {
+		system_usleep(1000);
+	}
+
+	EXPECT_EQ(item.runs, 1);
+	EXPECT_FALSE(item.ran_on_time_master);
+
+	item.ScheduleNow();
+
+	for (int ms = 0; ms < WAIT_MAX_MS && item.runs < 2; ++ms) {
+		system_usleep(1000);
+	}
+
+	EXPECT_EQ(item.runs, 2);
+	EXPECT_FALSE(item.ran_on_time_master);
+}
+
+TEST_F(WorkQueueInlineTest, TimersGoBackToTheirThread)
+{
+	std::atomic<int> calls{0};
+	hrt_call call{};
+	constexpr hrt_abstime delay_us = 1000;
+
+	// GIVEN: a time master that runs the timers
+	px4_lockstep_run_timers();
+	hrt_call_after(&call, delay_us, count_call, &calls);
+	advance_time();
+	system_usleep(WAIT_FOR_NOTHING_US);
+
+	EXPECT_EQ(calls, 0);
+
+	px4_lockstep_run_timers();
+
+	EXPECT_EQ(calls, 1);
+
+	// WHEN: it gives them back
+	px4_lockstep_release_timers();
+	hrt_call_after(&call, delay_us, count_call, &calls);
+
+	// THEN: their own thread runs them when the time has come
+	RunningClock clock;
+
+	for (int ms = 0; ms < WAIT_MAX_MS && calls < 2; ++ms) {
+		system_usleep(1000);
+	}
+
+	EXPECT_EQ(calls, 2);
 }
 
 } // namespace
