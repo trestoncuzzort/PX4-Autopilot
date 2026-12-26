@@ -192,7 +192,17 @@ With many instances those threads starve the startup scripts and other programs,
 With a single instance it makes little difference.
 This does not apply in a container without `CAP_SYS_NICE`.
 
-Holding an instance to one CPU slows it down, so leave CPU placement to the operating system.
+Where the threads of an instance run changes its speed more than the settings above do, because threads that hand data to each other are fastest on CPUs that share a cache.
+With the default settings, leave CPU placement to the operating system: holding an instance to one CPU slows it down.
+With `PX4_SIM_WQ_INLINE=1` nearly all the work is on one thread, and it is the other way round.
+A single instance is fastest on a few CPUs that share a cache (`lscpu -e` lists them), and many instances are fastest with one CPU each:
+
+```sh
+# Instance 3 on CPU 3
+PX4_SIH_OFFBOARD_ONLY=1 PX4_SIM_WQ_INLINE=1 taskset -c 3 ./build/px4_sitl_sih/bin/px4 -i 3 -d ./build/px4_sitl_sih/etc
+```
+
+On a 32-CPU cloud machine, 32 hovering instances ran at 193 times real time each with one CPU each, and at 83 times each when the operating system placed them.
 Each instance needs about 10 MB of memory, most of it shared with the other instances.
 
 #### Wind Simulation
