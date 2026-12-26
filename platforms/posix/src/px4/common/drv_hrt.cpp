@@ -559,7 +559,16 @@ void px4_lockstep_run_timers()
 		hrt_work_cancel(&_hrt_work);
 	}
 
-	hrt_tim_isr(nullptr);
+	// Like the timer work this replaces, run only once the next deadline has come. hrt_call_reschedule()
+	// keeps latency_baseline at that deadline. Running on a step with nothing due would sample the latency
+	// against a deadline that is still ahead, which wraps and fills the last latency bucket.
+	hrt_lock();
+	const bool due = hrt_absolute_time() >= latency_baseline;
+	hrt_unlock();
+
+	if (due) {
+		hrt_tim_isr(nullptr);
+	}
 }
 
 int px4_lockstep_register_component()
