@@ -15,6 +15,17 @@ parameters:
       max: 1
 - group: Simulator
   definitions:
+    SIM_NOISE_SEED:
+      description:
+        short: Simulated sensor noise seed
+        long: Every sensor simulated by simulator_sih and the sensor_*_sim modules draws its noise from
+          a random stream of its own, started from this seed. Use a different value per run or per vehicle
+          to get different noise.
+      type: int32
+      default: 1234
+      min: 1
+      max: 2147483647
+      reboot_required: true
     SIM_BARO_OFF_P:
       description:
         short: simulated barometer pressure offset
@@ -27,3 +38,12 @@ parameters:
       type: float
       default: 0.0
       unit: celcius
+    SIM_BARO_NOISE:
+      description:
+        short: simulated barometer pressure noise standard deviation
+        long: Set to 0 to disable.
+      type: float
+      unit: Pa
+      default: 1.0
+      min: 0.0
+      decimal: 2

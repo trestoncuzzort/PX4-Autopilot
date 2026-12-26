@@ -215,6 +215,39 @@ SIH adds white noise and a slowly drifting bias to the simulated accelerometers 
 They are configured per IMU (`<i>` = 0, 1, 2) with [`SIH_ACC<i>_NOISE`](../advanced_config/parameter_reference.md#SIH_ACC0_NOISE), [`SIH_ACC<i>_B_STD`](../advanced_config/parameter_reference.md#SIH_ACC0_B_STD), [`SIH_ACC<i>_B_TAU`](../advanced_config/parameter_reference.md#SIH_ACC0_B_TAU), [`SIH_GYR<i>_NOISE`](../advanced_config/parameter_reference.md#SIH_GYR0_NOISE), [`SIH_GYR<i>_B_STD`](../advanced_config/parameter_reference.md#SIH_GYR0_B_STD), and [`SIH_GYR<i>_B_TAU`](../advanced_config/parameter_reference.md#SIH_GYR0_B_TAU).
 See [SIH IMU Noise and Bias](../sim_sih/imu_noise.md) for the noise model and how to derive the values from an IMU datasheet.
 
+#### Sensor Noise
+
+<Badge type="tip" text="main (PX4 v2.0)" />
+
+Every simulated sensor draws its noise from a random stream of its own, so the noise of one sensor does not depend on the rate, the settings or the timing of another.
+The streams start from the seed [`SIM_NOISE_SEED`](../advanced_config/parameter_reference.md#SIM_NOISE_SEED), which is the same for every start and every vehicle by default.
+Set a different seed to repeat a test with different noise, or to give each vehicle of a [multi-vehicle simulation](#multi-vehicle-simulation) its own noise:
+
+```sh
+PX4_PARAM_SIM_NOISE_SEED=57 make px4_sitl_sih sihsim_quadx
+```
+
+A seed repeats the samples of each sensor.
+It does not make a whole flight repeat bit for bit, because the motion that the sensors measure also depends on when the controllers run.
+
+These parameters set the size of the noise and can be changed while the simulation is running:
+
+| Sensor                                | Parameter                                                                                                                                                                | Default                      |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------- |
+| IMU                                   | See [IMU Noise and Bias](#imu-noise-and-bias)                                                                                                                            |                              |
+| Barometer                             | [`SIM_BARO_NOISE`](../advanced_config/parameter_reference.md#SIM_BARO_NOISE)                                                                                             | 1 Pa                         |
+| Magnetometer                          | [`SIM_MAG_NOISE`](../advanced_config/parameter_reference.md#SIM_MAG_NOISE), a scale                                                                                      | 1 (0.02, 0.02 and 0.03 G)    |
+| GNSS position and velocity            | [`SIM_GPS_P_NOISE`](../advanced_config/parameter_reference.md#SIM_GPS_P_NOISE) and [`SIM_GPS_V_NOISE`](../advanced_config/parameter_reference.md#SIM_GPS_V_NOISE), scales | 1 (about 2.5 cm, 0.02 m/s)   |
+| Airspeed (true airspeed from SIH)     | [`SIH_ARSP_NOISE`](../advanced_config/parameter_reference.md#SIH_ARSP_NOISE)                                                                                             | 0.2 m/s                      |
+| Differential pressure                 | [`SIM_ARSP_NOISE`](../advanced_config/parameter_reference.md#SIM_ARSP_NOISE)                                                                                             | 1 Pa                         |
+| Distance sensor                       | [`SIH_DISTSNSR_NOI`](../advanced_config/parameter_reference.md#SIH_DISTSNSR_NOI)                                                                                         | 0.01 m                       |
+| Optical flow                          | [`SIH_OF_NOISE`](../advanced_config/parameter_reference.md#SIH_OF_NOISE)                                                                                                 | 0.05 rad/s                   |
+| Ranging beacons                       | [`SIH_RNGBC_NOISE`](../advanced_config/parameter_reference.md#SIH_RNGBC_NOISE)                                                                                           | 30 m                         |
+| Auxiliary global position             | [`SIM_AGP_NOISE_H`](../advanced_config/parameter_reference.md#SIM_AGP_NOISE_H) and [`SIM_AGP_NOISE_V`](../advanced_config/parameter_reference.md#SIM_AGP_NOISE_V)         | 2 m and 0.5 m                |
+
+The GNSS error is correlated in time and the scales keep that correlation.
+A second GNSS receiver repeats the error of the first.
+
 #### Optical Flow
 
 SIH can simulate a downward facing optical flow sensor, so that flow aided navigation can be exercised without a rendered camera image.

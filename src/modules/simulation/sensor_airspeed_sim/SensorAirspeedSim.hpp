@@ -33,7 +33,7 @@
 
 #pragma once
 
-#include <mathlib/math/WhiteGaussianNoise.hpp>
+#include <modules/simulation/SensorNoise.hpp>
 #include <lib/failure_injection/FailureInjection.hpp>
 #include <lib/perf/perf_counter.h>
 #include <math.h>
@@ -94,5 +94,11 @@ private:
 
 	failure_injection::AirspeedState _airspeed_failure;
 
+	simulation::SensorNoise _noise{simulation::NoiseStream::DifferentialPressure};
+
 	perf_counter_t _loop_perf{perf_alloc(PC_ELAPSED, MODULE_NAME": cycle")};
+
+	DEFINE_PARAMETERS(
+		(ParamFloat<px4::params::SIM_ARSP_NOISE>) _param_sim_arsp_noise
+	)
 };

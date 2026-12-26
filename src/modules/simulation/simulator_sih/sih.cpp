@@ -88,8 +88,6 @@ static constexpr hrt_abstime ORIENT_ALL_ROTATE = 10_s;	// then rotating for the 
 Sih::Sih() :
 	ModuleParams(nullptr)
 {
-	srand(1234); // initialize the random seed once before calling generate_wgn()
-
 	device::Device::DeviceId device_id{};
 	device_id.devid_s.bus_type = device::Device::DeviceBusType::DeviceBusType_SIMULATION;
 	device_id.devid_s.bus = 0;
@@ -1201,7 +1199,7 @@ void Sih::send_airspeed(const hrt_abstime &time_now_us)
 
 	const Vector3f v_apparent_B = _q.rotateVectorInverse(_v_apparent_N);
 	const float v_pitot = (_vehicle == VehicleType::TailsitterVTOL) ? -v_apparent_B(2) : v_apparent_B(0);
-	airspeed.true_airspeed_m_s = fmaxf(0.1f, v_pitot + math::generate_wgn() * 0.2f);
+	airspeed.true_airspeed_m_s = fmaxf(0.1f, v_pitot + _airspeed_noise_stream.sample() * math::max(_param_sih_arsp_noise.get(), 0.f));
 	airspeed.indicated_airspeed_m_s = airspeed.true_airspeed_m_s * sqrtf(_wing_l.get_rho() / RHO);
 	airspeed.confidence = 0.7f;
 	airspeed.timestamp = hrt_absolute_time();
@@ -1238,7 +1236,7 @@ void Sih::send_dist_snsr(const hrt_abstime &time_now_us)
 			signal_quality = 0;
 
 		} else {
-			current_distance = math::max(true_distance + generate_wgn() * _distance_snsr_noise, 0.f);
+			current_distance = math::max(true_distance + _dist_snsr_noise_stream.sample() * _distance_snsr_noise, 0.f);
 
 			// the returned signal gets weaker as the target moves away
 			const float derate_start = DISTSNSR_QUALITY_DERATE * _distance_snsr_max;
@@ -1310,7 +1308,9 @@ void Sih::send_optical_flow(const hrt_abstime &time_now_us)
 
 	if (tracking) {
 		// white noise on the flow rate estimate, integrated over the interval
-		pixel_flow += Vector2f(generate_wgn(), generate_wgn()) * (_param_sih_of_noise.get() * integration_time);
+		const float noise_x = _optical_flow_noise_stream.sample();
+		const float noise_y = _optical_flow_noise_stream.sample();
+		pixel_flow += Vector2f(noise_x, noise_y) * (_param_sih_of_noise.get() * integration_time);
 		flow.quality = UINT8_MAX;
 
 	} else {
@@ -1361,7 +1361,7 @@ void Sih::send_ranging_beacon(const hrt_abstime &time_now_us)
 		const double true_range_m = delta_ecef.norm();
 
 		const float noise_std = _param_sih_rngbc_noise.get();
-		const float noise_m = (noise_std > 0.f) ? math::generate_wgn() * noise_std : 0.f;
+		const float noise_m = (noise_std > 0.f) ? _ranging_beacon_noise_stream.sample() * noise_std : 0.f;
 		const double measured_range_m = math::max(0.0, true_range_m + static_cast<double>(noise_m));
 
 		ranging_beacon_s msg{};

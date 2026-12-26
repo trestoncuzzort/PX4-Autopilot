@@ -364,6 +364,26 @@ TEST_F(SihPhysicsTest, RoverDifferential)
 	}, kRoverDifferential, sizeof(kRoverDifferential) / sizeof(kRoverDifferential[0]), kExpected[7]);
 }
 
+TEST_F(SihPhysicsTest, SensorStreamsStartFromNoiseSeed)
+{
+	param_reset_all();
+	const int32_t seed = 587;
+	ASSERT_EQ(param_set_no_notification(param_find("SIM_NOISE_SEED"), &seed), PX4_OK);
+
+	simulation::SensorNoise airspeed{simulation::NoiseStream::SihAirspeed};
+	simulation::SensorNoise barometer{simulation::NoiseStream::Barometer};
+	simulation::GaussianNoise reference(seed, static_cast<uint32_t>(simulation::NoiseStream::SihAirspeed));
+	bool differs = false;
+
+	for (int i = 0; i < 100; i++) {
+		const float sample = airspeed.sample();
+		EXPECT_EQ(sample, reference.sample());
+		differs = differs || (fabsf(barometer.sample() - sample) > 1e-6f);
+	}
+
+	EXPECT_TRUE(differs); // another sensor, another sequence
+}
+
 #if defined(CONFIG_CONTROL_ALLOCATOR_THRUST_VECTORING)
 // The fan climbs, sinks and is cut, while each of the four vanes swings on its own.
 TEST_F(SihPhysicsTest, DuctedFan)

@@ -33,7 +33,7 @@
 
 #pragma once
 
-#include <mathlib/math/WhiteGaussianNoise.hpp>
+#include <modules/simulation/SensorNoise.hpp>
 #include <lib/failure_injection/FailureInjection.hpp>
 #include <lib/perf/perf_counter.h>
 #include <px4_platform_common/defines.h>
@@ -102,7 +102,9 @@ private:
 	static constexpr hrt_abstime RTCM_TIMEOUT{5_s};
 	hrt_abstime _last_rtcm_time{0};
 
-	// GPS Markov process noise state
+	// GPS Markov process noise state, position and velocity each driven by a random stream of their own
+	simulation::SensorNoise _pos_noise{simulation::NoiseStream::GpsPosition};
+	simulation::SensorNoise _vel_noise{simulation::NoiseStream::GpsVelocity};
 	float _gps_pos_noise_n{0.0f};
 	float _gps_pos_noise_e{0.0f};
 	float _gps_pos_noise_d{0.0f};
@@ -123,6 +125,8 @@ private:
 
 	DEFINE_PARAMETERS(
 		(ParamInt<px4::params::SIM_GPS_USED>)      _param_sim_gps_used,
+		(ParamFloat<px4::params::SIM_GPS_P_NOISE>) _param_sim_gps_p_noise,
+		(ParamFloat<px4::params::SIM_GPS_V_NOISE>) _param_sim_gps_v_noise,
 		(ParamFloat<px4::params::SENS_GNSS1_OFFX>) _param_sens_gnss1_offx,
 		(ParamFloat<px4::params::SENS_GNSS1_OFFY>) _param_sens_gnss1_offy
 	)
