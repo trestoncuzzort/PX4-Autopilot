@@ -105,11 +105,12 @@ class Runner:
             return errno.ETIMEDOUT
 
     def get_output_line(self) -> Optional[str]:
-        while True:
-            try:
-                return self.output_queue.get(block=True, timeout=0.1)
-            except queue.Empty:
-                return None
+        # Does not wait for a line: the caller polls several runners and the test's exit, and a
+        # wait here for each runner delayed the end of every test case by up to 0.2 s.
+        try:
+            return self.output_queue.get_nowait()
+        except queue.Empty:
+            return None
 
     def stop(self) -> int:
         atexit.unregister(self.stop)
