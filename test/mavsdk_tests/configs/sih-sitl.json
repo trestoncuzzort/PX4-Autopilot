@@ -107,6 +107,14 @@
             "timeout_min": 10
         },
         {
+            "model": "standard_vtol",
+            "test_filter": "sih_mavlink_lockstep_rally",
+            "timeout_min": 10,
+            "env": {
+                "PX4_SIM_MAVLINK_LOCKSTEP": 1
+            }
+        },
+        {
             "model": "xvert",
             "test_filter": "sih_xvert_transition",
             "timeout_min": 5

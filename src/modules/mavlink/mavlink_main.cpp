@@ -1688,6 +1688,28 @@ Mavlink::lockstep_schedule_streams(const hrt_abstime t)
 	return peer_window;
 }
 
+bool
+Mavlink::lockstep_try_lock(pthread_mutex_t &mutex)
+{
+	// Host time for which the work item tries: longer than a pass of the main loop or a send of the receiver
+	// takes, also when its thread has to wait for a CPU
+	static constexpr hrt_abstime TRY_TIME = 5_ms;
+	// Host time between two tries
+	static constexpr unsigned TRY_POLL_US = 20;
+
+	const hrt_abstime try_start = hrt_host_time();
+
+	while (pthread_mutex_trylock(&mutex) != 0) {
+		if (hrt_host_time() > try_start + TRY_TIME) {
+			return false;
+		}
+
+		system_usleep(TRY_POLL_US);
+	}
+
+	return true;
+}
+
 void
 Mavlink::lockstep_send_streams()
 {
@@ -1697,34 +1719,42 @@ Mavlink::lockstep_send_streams()
 	static constexpr unsigned PEER_POLL_US = 100;
 
 	const hrt_abstime t = hrt_absolute_time();
-	hrt_abstime peer_window;
 
-	{
-		// not while the main loop is in a pass of its own
-		const LockGuard pass{_lockstep_pass_mutex};
+	// Simulated time stands still while this work item runs, so it must not wait without a limit for a
+	// thread that may itself be waiting for simulated time. The main loop holds _lockstep_pass_mutex while
+	// it waits for the send lock. The receiver holds the send lock while it waits for dataman, or for the
+	// receiver of another link that does. And a dataman client repeats a request that got no answer only
+	// after 100 ms of simulated time. So try both locks for a short while in host time only. If one stays
+	// taken, leave this pass out and let simulated time go on: the main loop sends what is due in its own
+	// passes, and at the end of each it schedules this work item again.
 
-		// The main loop takes _lockstep_pass_mutex once more after it has seen this and before it deletes
-		// the work item, so nothing is scheduled from here on
-		if (should_exit()) {
-			return;
-		}
-
-		if (should_transmit()) {
-			// as in the main loop
-			lock_send();
-			const int64_t stream_margin = (get_main_loop_delay() / 10) * 3;
-
-			for (const auto &stream : _streams) {
-				if (!stream->default_update_data() || !stream->not_due(t, stream_margin)) {
-					stream->update(t);
-				}
-			}
-
-			unlock_send();
-		}
-
-		peer_window = lockstep_schedule_streams(t);
+	// not while the main loop is in a pass of its own
+	if (!lockstep_try_lock(_lockstep_pass_mutex)) {
+		return;
 	}
+
+	// The main loop takes _lockstep_pass_mutex once more after it has seen this and before it deletes
+	// the work item, so nothing is scheduled from here on
+	if (should_exit()) {
+		pthread_mutex_unlock(&_lockstep_pass_mutex);
+		return;
+	}
+
+	if (should_transmit() && _instance_id >= 0 && lockstep_try_lock(mavlink_channel_send_mutexes[_instance_id])) {
+		// as in the main loop
+		const int64_t stream_margin = (get_main_loop_delay() / 10) * 3;
+
+		for (const auto &stream : _streams) {
+			if (!stream->default_update_data() || !stream->not_due(t, stream_margin)) {
+				stream->update(t);
+			}
+		}
+
+		unlock_send();
+	}
+
+	const hrt_abstime peer_window = lockstep_schedule_streams(t);
+	pthread_mutex_unlock(&_lockstep_pass_mutex);
 
 	// Flow control. A peer answers a PING when it gets to it, after everything that was sent before.
 	// Messages that it has no room for are lost, so do not let simulated time, and with it what is sent,

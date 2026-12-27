@@ -896,6 +896,13 @@ private:
 	void lockstep_send_streams();
 
 	/**
+	 * Take a mutex for the work item, which holds simulated time still while it runs: try for a short while
+	 * in host time only, because the thread that has the mutex may be waiting for simulated time.
+	 * @return false if the mutex is still taken
+	 */
+	static bool lockstep_try_lock(pthread_mutex_t &mutex);
+
+	/**
 	 * Schedule the work item for the next time at which a stream is due. Call with _lockstep_pass_mutex.
 	 * @param t simulated time of the pass that has just sent what was due
 	 * @return simulated time by which the peer may be behind with answering PING, 0 without that stream

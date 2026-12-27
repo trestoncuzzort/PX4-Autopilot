@@ -146,6 +146,7 @@ def test_return_direct_home_without_approaches(tester_rtl: AutopilotTesterRtl,
 
 
 @pytest.mark.vtol
+@pytest.mark.sih_mavlink_lockstep_rally
 def test_return_direct_home_with_approaches(tester_rtl: AutopilotTesterRtl) -> None:
     tester = tester_rtl
     prepare(tester, MISSION_WITH_LAND_START)
@@ -160,6 +161,7 @@ def test_return_direct_home_with_approaches(tester_rtl: AutopilotTesterRtl) -> N
 
 
 @pytest.mark.vtol
+@pytest.mark.sih_mavlink_lockstep_rally
 def test_return_direct_home_not_as_rally_point(tester_rtl: AutopilotTesterRtl) -> None:
     tester = tester_rtl
     prepare(tester, MISSION_WITH_LAND_START)
@@ -173,6 +175,7 @@ def test_return_direct_home_not_as_rally_point(tester_rtl: AutopilotTesterRtl) -
 
 
 @pytest.mark.vtol
+@pytest.mark.sih_mavlink_lockstep_rally
 def test_return_direct_rally_without_approaches(tester_rtl: AutopilotTesterRtl) -> None:
     tester = tester_rtl
     prepare(tester, MISSION_WITH_LAND_START)
@@ -204,6 +207,7 @@ def test_return_direct_rally_without_approaches_forced(tester_rtl: AutopilotTest
 
 
 @pytest.mark.vtol
+@pytest.mark.sih_mavlink_lockstep_rally
 def test_return_direct_rally_with_approaches(tester_rtl: AutopilotTesterRtl) -> None:
     tester = tester_rtl
     prepare(tester, MISSION_WITH_LAND_START)

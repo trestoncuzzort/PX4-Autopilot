@@ -198,6 +198,7 @@ PX4_SIM_MAVLINK_LOCKSTEP=1 PX4_SIM_SPEED_FACTOR=50 make px4_sitl_sih sihsim_quad
 Simulated time waits while the streams are sent.
 With `PX4_SIM_WQ_INLINE=1` each message is sent in the simulation step of its time.
 With work queue threads a message can be a few steps late on a busy host, and a stream then loses a few percent of its rate.
+Simulated time does not wait for a link that is busy for more than 5 ms of host time, for example while its receiver waits for mission data from storage: the streams of that link are sent late for that moment and can lose a few messages.
 It also waits for a client that falls behind with reading: PX4 sends a `PING` ten times per simulated second, and simulated time does not run more than three of them ahead of the last one that the client has answered.
 A client that stops answering is given up on after half a second, until it answers again.
 _MAVSDK_ answers `PING`; a client that does not is not waited for and can lose messages at high speed.
