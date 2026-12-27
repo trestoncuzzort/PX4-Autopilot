@@ -139,6 +139,10 @@ class AutopilotTesterFollowMe(AutopilotTester):
         first_change = min(angle_changes)
         check_from = first_change + 10
 
+        # The target moves in autopilot time. An iteration takes longer than the sleep below, by the
+        # host time of its calls times the simulation speed, so do not count on its length.
+        last_update_us = self._autopilot_time_us()
+
         for i in range(75 * update_rate_hz):
             target_position = target.position_ned()
             drone_position = self.get_current_position_ned()
@@ -149,8 +153,10 @@ class AutopilotTesterFollowMe(AutopilotTester):
                 log("Follow angle {} deg".format(config.follow_angle_deg))
                 check_from = i + 10
 
+            now_us = self._autopilot_time_us()
             if i > first_change:
-                target.update(1.0 / update_rate_hz)
+                target.update((now_us - last_update_us) / 1e6)
+            last_update_us = now_us
 
             if i >= check_from:
                 altitude_m = self._telemetry.position().relative_altitude_m
@@ -229,10 +235,17 @@ class AutopilotTesterFollowMe(AutopilotTester):
         distance_before_m = 0.0
         angle_before_rad = 0.0
 
-        for i in range(60 * rate_hz + 1):
+        # The schedule is in autopilot time. An iteration takes longer than the sleep below, by the
+        # host time of its calls times the simulation speed, so counting iterations would stretch
+        # it. Each check runs once, in the first iteration after its time.
+        start_us = self._autopilot_time_us()
+        checks_done = 0
+        t_s = 0.0
+
+        while t_s <= 60:
             self._follow_me.set_target_location(stationary_target)
             drone = self.get_current_position_ned()
-            t_s = i / rate_hz
+            t_s = (self._autopilot_time_us() - start_us) / 1e6
             height_m = -drone[2]
             distance_m = math.hypot(drone[0] - target_position[0], drone[1] - target_position[1])
             angle_rad = math.atan2(drone[1] - target_position[1], drone[0] - target_position[0])
@@ -240,14 +253,16 @@ class AutopilotTesterFollowMe(AutopilotTester):
             if t_s < 5:
                 # Give the drone time to reach its initial follow position (in front).
                 sticks(0.0, 0.0, 0.5)
-            elif i == 5 * rate_hz:
+            elif checks_done == 0:
+                checks_done = 1
                 height_before_m = height_m
                 log("Adjusting follow height")
             elif t_s < 8:
                 sticks(0.0, 0.0, 1.0)  # throttle up
             elif t_s < 10:
                 sticks(0.0, 0.0, 0.5)
-            elif i == 10 * rate_hz:
+            elif checks_done == 1:
+                checks_done = 2
                 # At least half of the expected adjustment.
                 expected_m = follow_height_adjust_speed_m_s * 3.0 * 0.5
                 self._check(height_m - height_before_m > expected_m,
@@ -259,7 +274,8 @@ class AutopilotTesterFollowMe(AutopilotTester):
                 sticks(1.0, 0.0, 0.5)  # pitch forward
             elif t_s < 15:
                 sticks(0.0, 0.0, 0.5)
-            elif i == 15 * rate_hz:
+            elif checks_done == 2:
+                checks_done = 3
                 # PX4 only grows the distance setpoint while the drone is within 1 m of it, and the
                 # position controller closes 1 m at ~0.75 m/s. So the distance only changes at
                 # about 40% of the nominal speed: expect a quarter of the nominal change.
@@ -273,7 +289,8 @@ class AutopilotTesterFollowMe(AutopilotTester):
                 sticks(0.0, 1.0, 0.5)  # roll right, follow angle increases clockwise
             elif t_s < 20:
                 sticks(0.0, 0.0, 0.5)
-            elif i == 20 * rate_hz:
+            elif checks_done == 3:
+                checks_done = 4
                 angle_change_rad = math.remainder(angle_rad - angle_before_rad, 2 * math.pi)
                 angle_speed_rad_s = min(follow_angle_adjust_speed_rad_s,
                                         max_tangential_vel_m_s / distance_m)
