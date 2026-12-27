@@ -208,6 +208,16 @@ public:
 		_pending = false;
 	}
 
+	/** Keep the clock from advancing until end_iteration(), also in an iteration that no publication started. */
+	void hold()
+	{
+		std::lock_guard<std::mutex> lock(_mutex);
+
+		if (!_disabled && _component == -1) {
+			_component = px4_lockstep_register_component();
+		}
+	}
+
 	void end_iteration()
 	{
 		std::lock_guard<std::mutex> lock(_mutex);
@@ -1517,14 +1527,26 @@ bool Logger::write_message(LogType type, void *ptr, size_t size)
 
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
 
-	// As a work item the passes follow each other without the pause that waking the logger thread gave, and the
-	// writer thread falls behind as soon as the disk takes a moment (fsync). Time stands still during a pass, so
-	// waiting for the writer in host time loses nothing, where going on would drop samples. A writer that does not
-	// take anything for two seconds is given up on until a write goes through again.
-	for (int i = 0; ret == -1 && _run_as_work_item && !_writer_stalled; i++) {
+	// The file buffer is full: the writer thread has fallen behind, which happens as soon as the disk takes a
+	// moment (fsync), and the sooner the faster the simulation runs. Time stands still during a pass, so waiting
+	// for the writer in host time loses nothing, where going on would drop samples. As a work item a pass always
+	// holds time. On the logger thread it does so for the update of the polling topic that started it, so make
+	// sure of that first. A writer that does not take anything for two seconds is given up on until a write goes
+	// through again.
+	//
+	// Not while the log is also streamed over MAVLink: that backend has taken the message already, and would
+	// get it again with each attempt.
+	const bool time_can_wait = ret == -1 && (_run_as_work_item || _lockstep_subscription != nullptr)
+				   && !_writer.is_started(LogType::Full, LogWriter::BackendMavlink);
+
+	for (int i = 0; ret == -1 && time_can_wait && !_writer_stalled; i++) {
 		if (i >= 20000) {
 			_writer_stalled = true;
 			break;
+		}
+
+		if (i == 0 && _lockstep_subscription != nullptr) {
+			_lockstep_subscription->hold();
 		}
 
 		_writer.unlock();

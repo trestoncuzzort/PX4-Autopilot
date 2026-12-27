@@ -123,6 +123,7 @@ The speed factor is a requested pacing limit.
 The SIH loop warns about an invalid speed factor and paces at normal speed (`1`).
 The startup script still scales its failsafe timeouts from the value as given, so correct the value rather than rely on this.
 The achieved rate depends on the host, active modules, and logging load.
+When the log file writer cannot keep up, simulated time waits for it instead of dropping log samples, unless the log is also streamed over MAVLink.
 Increasing it does not change the physics timestep or guarantee that the host reaches the requested rate.
 A requested speed below what the host can reach is held to that speed, and the `simulator_sih status` command reports the speed achieved.
 MAVLink clients run in host time, so PX4 counts its mission, FTP and command retry deadlines in host time too.
