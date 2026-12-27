@@ -347,6 +347,16 @@ void *LogWriterFile::run_helper(void *context)
 	return nullptr;
 }
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+/** Host time in microseconds: hrt_absolute_time() is simulated time under lockstep. */
+static hrt_abstime host_time()
+{
+	timespec ts {};
+	system_clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts_to_abstime(&ts);
+}
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 void LogWriterFile::run()
 {
 	while (!_exit_thread.load()) {
@@ -368,22 +378,36 @@ void LogWriterFile::run()
 			break;
 		}
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+		hrt_abstime last_fsync = host_time();
+#else
 		int poll_count = 0;
 		hrt_abstime last_fsync = hrt_absolute_time();
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 
 		pthread_mutex_lock(&_mtx);
 
 		while (true) {
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+			// What fsync guards against, the host going down, happens in host time, and so does the time
+			// that the disk takes for it. Counted in wake-ups or in simulated seconds, a simulation at 150
+			// times real time synced more than a hundred times per second of host time.
+			const hrt_abstime now = host_time();
+			const bool call_fsync = (now > last_fsync + 1_s) || _want_fsync.load();
+#else
 			const hrt_abstime now = hrt_absolute_time();
 
 			/* call fsync periodically to minimize potential loss of data */
 			const bool call_fsync = ++poll_count >= 100 || (now > last_fsync + 1_s) || _want_fsync.load();
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 			_want_fsync.store(false);
 
 			if (call_fsync) {
 				last_fsync = now;
+#if !defined(ENABLE_LOCKSTEP_SCHEDULER)
 				poll_count = 0;
+#endif // !ENABLE_LOCKSTEP_SCHEDULER
 			}
 
 			constexpr size_t min_available[(int)LogType::Count] = {
