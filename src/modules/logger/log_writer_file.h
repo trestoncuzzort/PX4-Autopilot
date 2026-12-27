@@ -106,6 +106,17 @@ public:
 		pthread_cond_broadcast(&_cv);
 	}
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	/**
+	 * True if the writer thread writes something when it is notified now: of the full log it takes no less
+	 * than _min_write_chunk at a time, of the mission log anything. Call with the lock held.
+	 */
+	bool has_data_to_write() const
+	{
+		return _buffers[(int)LogType::Full].count() >= _min_write_chunk || _buffers[(int)LogType::Mission].count() > 0;
+	}
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 	size_t get_total_written(LogType type) const
 	{
 		return _buffers[(int)type].total_written();
