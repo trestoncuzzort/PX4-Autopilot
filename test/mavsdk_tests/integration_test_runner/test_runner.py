@@ -48,6 +48,9 @@ class TesterInterface:
 class Tester:
     # Markers of reports from ASan, LSan, TSan and UBSan. A test case fails
     # if any process prints one, even if the test itself passed.
+    # How often to look for a test's output and its exit while there is no output.
+    POLL_INTERVAL_S = 0.01
+
     SANITIZER_REPORT_PATTERN = re.compile(
         r'(ERROR: AddressSanitizer:|ERROR: LeakSanitizer:|'
         r'WARNING: ThreadSanitizer:|:\d+:\d+: runtime error: )')
@@ -287,11 +290,14 @@ class Tester:
         while self.active_runners[-1].time_elapsed_s() < test_timeout_s:
             returncode = self.active_runners[-1].poll()
 
-            self.collect_runner_output()
+            got_output = self.collect_runner_output()
 
             if returncode is not None:
                 is_success = (returncode == 0)
                 break
+
+            if not got_output:
+                time.sleep(self.POLL_INTERVAL_S)
 
         else:
             print(colorize(
@@ -443,18 +449,23 @@ class Tester:
         for runner in self.active_runners:
             runner.stop()
 
-    def collect_runner_output(self) -> None:
+    def collect_runner_output(self) -> bool:
+        """Take over the lines that the runners have printed. Return False if there were none."""
+        got_output = False
         for runner in self.active_runners:
             while True:
                 line = runner.get_output_line()
                 if not line:
                     break
 
+                got_output = True
                 self.add_to_combined_log(line)
                 if self.SANITIZER_REPORT_PATTERN.search(line):
                     self.sanitizer_reports.append(line.strip())
                 if self.verbose:
                     print(line, end="")
+
+        return got_output
 
     def parse_for_ulog_file(self, log: str) -> Optional[str]:
 
