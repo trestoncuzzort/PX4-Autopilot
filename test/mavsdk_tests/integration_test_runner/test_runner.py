@@ -1,3 +1,4 @@
+import concurrent.futures
 import datetime
 import fnmatch
 import math
@@ -102,8 +103,19 @@ class Tester:
                         case: str) -> List[Dict[str, Any]]:
         for test in tests:
             test['selected'] = (model == 'all' or model == test['model'])
+
+        # Each query starts the test framework once, which takes longer than a short test case.
+        # Only ask for the filters of the selected models, each filter once, and side by side.
+        filters = sorted({test['test_filter'] for test in tests if test['selected']})
+        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+            cases_of_filter = dict(zip(filters, pool.map(
+                lambda test_filter: self.tester_interface.query_test_cases(
+                    self.build_dir, test_filter),
+                filters)))
+
+        for test in tests:
             test['cases'] = dict.fromkeys(
-                self.tester_interface.query_test_cases(self.build_dir, test['test_filter']))
+                cases_of_filter[test['test_filter']] if test['selected'] else [])
             for key in test['cases'].keys():
                 test['cases'][key] = {
                     'selected': (test['selected'] and
