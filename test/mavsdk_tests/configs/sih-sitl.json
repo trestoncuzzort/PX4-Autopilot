@@ -20,6 +20,14 @@
         },
         {
             "model": "quadx",
+            "test_filter": "sih_mavlink_lockstep",
+            "timeout_min": 1,
+            "env": {
+                "PX4_SIM_MAVLINK_LOCKSTEP": 1
+            }
+        },
+        {
+            "model": "quadx",
             "test_filter": "multicopter or offboard or offboard_attitude",
             "timeout_min": 10
         },

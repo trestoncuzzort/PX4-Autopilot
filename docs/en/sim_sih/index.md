@@ -127,6 +127,7 @@ Increasing it does not change the physics timestep or guarantee that the host re
 A requested speed below what the host can reach is held to that speed, and the `simulator_sih status` command reports the speed achieved.
 MAVLink clients run in host time, so PX4 counts its mission, FTP and command retry deadlines in host time too.
 Telemetry stream rates stay in simulated time, so at high speed a client receives far more messages per host second, up to one per stream on each pass of the MAVLink main loop.
+That loop runs in host time, about 600 times per second, so from about 10 times real time a 50 Hz stream no longer reaches its rate in simulated time (see [MAVLink Streams in Simulated Time](#mavlink-streams-in-simulated-time)).
 
 Simulated time keeps advancing when a sensor fails, a controller stops or a parameter save fails.
 The dataman client's request timeouts count host time, so a fast simulation on a busy host does not lose its geofence or mission at boot.
@@ -183,6 +184,30 @@ The setting implies the single work queue, with the same limits: it does not mod
 Running work on the simulator thread applies only to SIH running as SITL.
 The single work queue that the setting implies applies to every lockstep simulation, so unset the variable before running another simulator.
 The setting is off unless the value is exactly `1`.
+
+#### MAVLink Streams in Simulated Time
+
+A fast simulation normally sends each telemetry stream at most once per pass of the MAVLink main loop, which runs in host time.
+`PX4_SIM_MAVLINK_LOCKSTEP=1` sends every stream when it is due in simulated time instead, at any speed:
+
+```sh
+PX4_SIM_MAVLINK_LOCKSTEP=1 PX4_SIM_SPEED_FACTOR=50 make px4_sitl_sih sihsim_quadx
+```
+
+Simulated time waits while the streams are sent.
+With `PX4_SIM_WQ_INLINE=1` each message is sent in the simulation step of its time.
+With work queue threads a message can be a few steps late on a busy host, and a stream then loses a few percent of its rate.
+It also waits for a client that falls behind with reading: PX4 sends a `PING` ten times per simulated second, and simulated time does not run more than three of them ahead of the last one that the client has answered.
+A client that stops answering is given up on after half a second, until it answers again.
+_MAVSDK_ answers `PING`; a client that does not is not waited for and can lose messages at high speed.
+
+Use this for a test that counts or samples telemetry in simulated time, or that fails above a certain speed because the client loses messages.
+The simulation then runs at most as fast as the client reads.
+The wait covers what the client's MAVLink library has read, not what the program on top of it has done with it: a script that acts on telemetry in host time is still late by its own reaction time multiplied by the speed.
+Streams with an unlimited rate are sent on the same passes as the others.
+
+The setting can be combined with the other batch settings and is off unless the value is exactly `1`.
+It takes effect in every lockstep simulation, but has only been tested with SIH.
 
 #### Running Several Simulations
 

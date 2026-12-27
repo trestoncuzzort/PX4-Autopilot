@@ -101,6 +101,15 @@ public:
 	 */
 	bool default_update_data() const { return _default_update_data; }
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	/**
+	 * The schedule that update() follows: the time from which it sends the next message, and the interval it
+	 * applies, which includes the rate multiplier.
+	 * @return false if the stream has no schedule: never sent, sent on request only, or at an unlimited rate
+	 */
+	bool schedule(hrt_abstime &due, int &interval);
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 	virtual const char *get_name() const = 0;
 	virtual uint16_t get_id() = 0;
 
