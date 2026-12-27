@@ -1063,11 +1063,23 @@ void Logger::run()
 
 			publish_logger_status();
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+			// A pass follows each update of the polling topic, 250 per simulated second, and each one woke
+			// the writer thread, which then found less than its minimum chunk and went back to sleep. At a
+			// high speed factor these wake-ups cost more than the pass itself, so wake it only for a pass
+			// that leaves it something to write. Starting, stopping and a full buffer notify it themselves.
+			const bool notify_writer = _writer.file_has_data_to_write();
+#else
+			const bool notify_writer = true;
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 			/* release the log buffer */
 			_writer.unlock();
 
 			/* notify the writer thread */
-			_writer.notify();
+			if (notify_writer) {
+				_writer.notify();
+			}
 
 			/* subscription update */
 			if (next_subscribe_topic_index != -1) {

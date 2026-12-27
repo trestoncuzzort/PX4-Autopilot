@@ -119,6 +119,14 @@ public:
 		if (_log_writer_file) { _log_writer_file->notify(); }
 	}
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	/** True if the file writer thread writes something when it is notified now. Call with the lock held. */
+	bool file_has_data_to_write() const
+	{
+		return _log_writer_file != nullptr && _log_writer_file->has_data_to_write();
+	}
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 	size_t get_total_written_file(LogType type) const
 	{
 		if (_log_writer_file) { return _log_writer_file->get_total_written(type); }
