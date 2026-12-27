@@ -62,6 +62,7 @@
 #include "mavlink_main.h"
 #include "mavlink_parameters.h"
 #include "mavlink_ftp.h"
+#include "mavlink_link_time.h"
 
 #ifdef CONFIG_DRIVERS_SERIALPASSTHROUGH
 #include <drivers/serialpassthrough/serialpassthrough.hpp>
@@ -1633,6 +1634,120 @@ Mavlink::handle_ulog_ack(const mavlink_logging_ack_t &ack)
 	MavlinkULog::handle_ack(_mavlink_ulog.load(), ack);
 }
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+bool
+Mavlink::lockstep_streams_requested()
+{
+	static const char *const setting = getenv("PX4_SIM_MAVLINK_LOCKSTEP");
+	static const bool requested = setting != nullptr && strcmp(setting, "1") == 0;
+	return requested;
+}
+
+void
+Mavlink::lockstep_peer_answered(hrt_abstime request_time)
+{
+	// Only the receiver thread writes. A time that is not behind us was not sent by us.
+	if (request_time > _lockstep_peer_time.load() && request_time <= hrt_absolute_time()) {
+		_lockstep_peer_time.store(request_time);
+	}
+}
+
+hrt_abstime
+Mavlink::lockstep_schedule_streams(const hrt_abstime t)
+{
+	// The peer may be this many PING intervals behind: one request is on its way and one may get lost
+	static constexpr int PEER_WINDOW_REQUESTS = 3;
+
+	hrt_abstime next_pass = 0;
+	hrt_abstime peer_window = 0;
+
+	for (const auto &stream : _streams) {
+		hrt_abstime due;
+		int interval;
+
+		if (!stream->schedule(due, interval)) {
+			continue;
+		}
+
+		// A stream that is due already had nothing to send in this pass. It does not ask for a pass of its
+		// own, or the passes would follow each other for as long as it has nothing: a later pass sends it.
+		if (due > t && (next_pass == 0 || due < next_pass)) {
+			next_pass = due;
+		}
+
+		if (stream->get_id() == MAVLINK_MSG_ID_PING) {
+			peer_window = (hrt_abstime)interval * PEER_WINDOW_REQUESTS;
+		}
+	}
+
+	// ULog streaming empties its queue once per pass of the main loop, in simulated time, and so needs none here
+
+	if (next_pass != 0 && !should_exit()) {
+		_lockstep_streams->ScheduleAt(next_pass);
+	}
+
+	return peer_window;
+}
+
+void
+Mavlink::lockstep_send_streams()
+{
+	// Host time after which a peer that has stopped answering is given up on
+	static constexpr hrt_abstime PEER_TIMEOUT = 500_ms;
+	// Host time between two looks at what the peer has answered
+	static constexpr unsigned PEER_POLL_US = 100;
+
+	const hrt_abstime t = hrt_absolute_time();
+	hrt_abstime peer_window;
+
+	{
+		// not while the main loop is in a pass of its own
+		const LockGuard pass{_lockstep_pass_mutex};
+
+		// The main loop takes _lockstep_pass_mutex once more after it has seen this and before it deletes
+		// the work item, so nothing is scheduled from here on
+		if (should_exit()) {
+			return;
+		}
+
+		if (should_transmit()) {
+			// as in the main loop
+			lock_send();
+			const int64_t stream_margin = (get_main_loop_delay() / 10) * 3;
+
+			for (const auto &stream : _streams) {
+				if (!stream->default_update_data() || !stream->not_due(t, stream_margin)) {
+					stream->update(t);
+				}
+			}
+
+			unlock_send();
+		}
+
+		peer_window = lockstep_schedule_streams(t);
+	}
+
+	// Flow control. A peer answers a PING when it gets to it, after everything that was sent before.
+	// Messages that it has no room for are lost, so do not let simulated time, and with it what is sent,
+	// run ahead of what it has answered: simulated time stands still while a work item runs. This only
+	// applies to a peer that answers at all, and until it stops answering.
+	const hrt_abstime answered = _lockstep_peer_time.load();
+
+	if (peer_window > 0 && answered != 0 && answered != _lockstep_peer_given_up) {
+		const hrt_abstime wait_start = mavlink_link_time();
+
+		while (t > _lockstep_peer_time.load() + peer_window && !should_exit()) {
+			if (mavlink_link_time() > wait_start + PEER_TIMEOUT) {
+				_lockstep_peer_given_up = _lockstep_peer_time.load();
+				break;
+			}
+
+			system_usleep(PEER_POLL_US);
+		}
+	}
+}
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 void
 Mavlink::update_rate_mult()
 {
@@ -2850,6 +2965,17 @@ Mavlink::task_main(int argc, char *argv[])
 		PX4_ERR("configure_streams_to_default() failed");
 	}
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+	if (lockstep_streams_requested()) {
+		// The answers to PING tell how far the peer has read, see lockstep_send_streams(). Ask often enough
+		// to hold simulated time by them: the peer can be behind by a few of these intervals.
+		static constexpr float LOCKSTEP_PING_RATE_HZ = 10.f;
+		configure_stream("PING", LOCKSTEP_PING_RATE_HZ);
+	}
+
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 	/* set main loop delay depending on data rate to minimize CPU overhead */
 	_main_loop_delay = (MAIN_LOOP_DELAY * 1000) / _datarate;
 
@@ -2913,6 +3039,14 @@ Mavlink::task_main(int argc, char *argv[])
 
 	_task_running.store(true);
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+	if (lockstep_streams_requested()) {
+		_lockstep_streams = new LockstepStreams(*this);
+	}
+
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 	while (!should_exit()) {
 		/* main loop */
 #if defined(ENABLE_LOCKSTEP_SCHEDULER)
@@ -2920,7 +3054,8 @@ Mavlink::task_main(int argc, char *argv[])
 		// In host time: a peer cannot read faster for a simulation running faster, and sleeping in simulated
 		// time would wake this thread on every step. Stream intervals below are still counted in simulated
 		// time, but each stream is sent at most once per pass, so at high speed its messages are up to
-		// (loop delay x speed) of flight time apart.
+		// (loop delay x speed) of flight time apart. With PX4_SIM_MAVLINK_LOCKSTEP=1 a work item sends the
+		// streams in between when they are due, see LockstepStreams.
 		//
 		// ULog streaming is the exception: its queue of 16 messages is emptied once per pass and nothing
 		// waits for that, so it keeps the simulated-time sleep and its passes per second of flight.
@@ -2934,6 +3069,11 @@ Mavlink::task_main(int argc, char *argv[])
 #else
 		px4_usleep(_main_loop_delay);
 #endif
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+		// until the end of this pass, however it is left: not while the work item sends the streams
+		const LockGuard lockstep_pass{_lockstep_pass_mutex};
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 
 		if (!should_transmit()) {
 			check_requested_subscriptions();
@@ -3073,6 +3213,15 @@ Mavlink::task_main(int argc, char *argv[])
 
 		unlock_send();
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+		// this pass has changed what is due next: a stream was sent for the first time, or its rate was set
+		if (_lockstep_streams != nullptr) {
+			lockstep_schedule_streams(t);
+		}
+
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 		/* update TX/RX rates*/
 		if (t > _bytes_timestamp + 1_s) {
 			if (_bytes_timestamp != 0) {
@@ -3093,6 +3242,19 @@ Mavlink::task_main(int argc, char *argv[])
 
 		perf_end(_loop_perf);
 	}
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+
+	if (_lockstep_streams != nullptr) {
+		// A pass of the work item that began before should_exit() may still schedule the next one. Let it
+		// finish, later ones return at once. Deleting the work item then waits for one that is running.
+		pthread_mutex_lock(&_lockstep_pass_mutex);
+		pthread_mutex_unlock(&_lockstep_pass_mutex);
+		delete _lockstep_streams;
+		_lockstep_streams = nullptr;
+	}
+
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 
 	_receiver.stop();
 
@@ -3133,6 +3295,9 @@ Mavlink::task_main(int argc, char *argv[])
 	pthread_mutex_destroy(&_radio_status_mutex);
 	pthread_mutex_destroy(&_message_buffer_mutex);
 	pthread_mutex_destroy(&_tstatus_mutex);
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	pthread_mutex_destroy(&_lockstep_pass_mutex);
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 
 	PX4_INFO("exiting channel %i", (int)_channel);
 

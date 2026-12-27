@@ -50,6 +50,26 @@ MavlinkStream::MavlinkStream(Mavlink *mavlink) :
 	_last_sent = hrt_absolute_time();
 }
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+bool
+MavlinkStream::schedule(hrt_abstime &due, int &interval)
+{
+	// as in update()
+	interval = _interval;
+
+	if (!const_rate()) {
+		interval /= _mavlink->get_rate_mult();
+	}
+
+	if (_last_sent == 0 || interval <= 0) {
+		return false;
+	}
+
+	due = _last_sent + interval;
+	return true;
+}
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 /**
  * Update subscriptions and send message if necessary
  */

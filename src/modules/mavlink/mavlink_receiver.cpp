@@ -2075,6 +2075,10 @@ MavlinkReceiver::handle_message_ping(mavlink_message_t *msg)
 
 		const hrt_abstime now = hrt_absolute_time();
 
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+		_mavlink.lockstep_peer_answered(ping.time_usec);
+#endif // ENABLE_LOCKSTEP_SCHEDULER
+
 		// Calculate round trip time
 		float rtt_ms = (now - ping.time_usec) / 1000.0f;
 

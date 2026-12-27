@@ -70,6 +70,9 @@
 #include <px4_platform_common/module.h>
 #include <px4_platform_common/module_params.h>
 #include <px4_platform_common/posix.h>
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+#include <px4_platform_common/px4_work_queue/ScheduledWorkItem.hpp>
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 #include <uORB/Publication.hpp>
 #include <uORB/PublicationMulti.hpp>
 #include <uORB/SubscriptionInterval.hpp>
@@ -425,6 +428,14 @@ public:
 
 	void			lock_send();
 	void			unlock_send();
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	/**
+	 * The peer has answered the PING that was sent at this simulated time, so it has read everything sent
+	 * before it. Called on the receiver thread.
+	 */
+	void			lockstep_peer_answered(hrt_abstime request_time);
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 
 	void			update_radio_status(const radio_status_s &radio_status);
 
@@ -856,6 +867,46 @@ private:
 	 * Update rate mult so total bitrate will be equal to _datarate.
 	 */
 	void update_rate_mult();
+
+#if defined(ENABLE_LOCKSTEP_SCHEDULER)
+	/**
+	 * With PX4_SIM_MAVLINK_LOCKSTEP=1: sends the streams when they are due in simulated time.
+	 *
+	 * The main loop sleeps in host time under lockstep, so on its own it sends a stream at most once per
+	 * pass in host time, and at a high speed factor the rate of the stream in simulated time drops. A work
+	 * item runs before simulated time goes on: on the simulator thread with PX4_SIM_WQ_INLINE=1, otherwise
+	 * on a work queue that the simulator waits for.
+	 */
+	class LockstepStreams final : public px4::ScheduledWorkItem
+	{
+	public:
+		explicit LockstepStreams(Mavlink &mavlink) :
+			ScheduledWorkItem(MODULE_NAME, px4::wq_configurations::lp_default), _mavlink(mavlink) {}
+
+	private:
+		void Run() override { _mavlink.lockstep_send_streams(); }
+
+		Mavlink &_mavlink;
+	};
+
+	/** True if PX4_SIM_MAVLINK_LOCKSTEP is exactly 1, as for the other batch settings. */
+	static bool lockstep_streams_requested();
+
+	/** The work item: one pass over the streams, then wait for the peer if it is behind with reading. */
+	void lockstep_send_streams();
+
+	/**
+	 * Schedule the work item for the next time at which a stream is due. Call with _lockstep_pass_mutex.
+	 * @param t simulated time of the pass that has just sent what was due
+	 * @return simulated time by which the peer may be behind with answering PING, 0 without that stream
+	 */
+	hrt_abstime lockstep_schedule_streams(const hrt_abstime t);
+
+	pthread_mutex_t _lockstep_pass_mutex = PTHREAD_MUTEX_INITIALIZER; ///< a pass of the main loop or of the work item
+	LockstepStreams *_lockstep_streams{nullptr}; ///< only with PX4_SIM_MAVLINK_LOCKSTEP=1
+	px4::atomic<hrt_abstime> _lockstep_peer_time{0}; ///< simulated time at which the newest PING that the peer has answered was sent
+	hrt_abstime _lockstep_peer_given_up{0}; ///< _lockstep_peer_time at which waiting for the peer timed out, work item only
+#endif // ENABLE_LOCKSTEP_SCHEDULER
 
 #if defined(MAVLINK_UDP)
 	void find_broadcast_address();
