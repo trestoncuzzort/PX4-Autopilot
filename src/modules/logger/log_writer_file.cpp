@@ -439,7 +439,7 @@ void LogWriterFile::run()
 						/* subtract bytes written from number in buffer (count -= written) */
 						buffer.mark_read(written);
 
-						if (!buffer._should_run.load() && written == static_cast<int>(available) && !is_part) {
+						if (!buffer._should_run.load() && buffer.count() == 0 && !is_part) {
 							/* Stop only when all data written */
 							pthread_mutex_unlock(&_mtx);
 							buffer.close_file();
@@ -491,9 +491,13 @@ void LogWriterFile::run()
 			 * Note that at this point there could already be new data available (because of a longer write),
 			 * and calling pthread_cond_wait() will still wait for the next notify(). But this is generally
 			 * not an issue because notify() is called regularly.
-			 * If the logger was switched off in the meantime, do not wait for data, instead run this loop
-			 * once more to write remaining data and close the file. */
-			if (_buffers[0]._should_run.load() || _buffers[1]._should_run.load()) {
+			 * If a log was stopped in the meantime, do not wait for data, instead run this loop once more
+			 * to write its remaining data and close its file. That holds while the other log runs as well:
+			 * start_log() waits for the file to be closed and does not call notify(). */
+			const bool close_pending = (!_buffers[0]._should_run.load() && _buffers[0].fd() >= 0)
+						   || (!_buffers[1]._should_run.load() && _buffers[1].fd() >= 0);
+
+			if (!close_pending && (_buffers[0]._should_run.load() || _buffers[1]._should_run.load())) {
 				pthread_cond_wait(&_cv, &_mtx);
 			}
 		}

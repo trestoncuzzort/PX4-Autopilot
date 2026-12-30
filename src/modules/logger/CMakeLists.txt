@@ -69,6 +69,11 @@ set_property(SOURCE logged_topics.cpp util_parse.cpp APPEND PROPERTY
 
 px4_add_unit_gtest(SRC ULogMessagesTest.cpp)
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+	# The test needs a FIFO and its capacity (F_GETPIPE_SZ) to hold a real write in progress.
+	px4_add_functional_gtest(SRC LogWriterFileFlushTest.cpp LINKLIBS modules__logger version)
+endif()
+
 if(BUILD_TESTING)
 	# Separate library for pure parsing functions (testable without PX4 dependencies)
 	add_library(logger_util_parse STATIC util_parse.cpp)
