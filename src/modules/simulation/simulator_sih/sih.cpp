@@ -50,6 +50,8 @@
 #include <drivers/drv_sensor.h>             // to get the simulated sensor device types
 #include <lib/drivers/device/Device.hpp>
 
+#include <limits.h>
+
 using namespace math;
 using namespace matrix;
 using namespace time_literals;
@@ -177,7 +179,16 @@ void Sih::lockstep_loop()
 	const char *speedup = getenv("PX4_SIM_SPEED_FACTOR");
 
 	if (speedup) {
-		speed_factor = atof(speedup);
+		const float requested = atof(speedup);
+
+		// atof() returns 0 for an empty value and for text that is not a number. Zero, a negative value
+		// and NaN are not a speed, and for a very small value the interval below does not fit an int.
+		if (requested > 0.f && sim_interval_us / requested < (float)INT_MAX) {
+			speed_factor = requested;
+
+		} else {
+			PX4_WARN("Invalid PX4_SIM_SPEED_FACTOR '%s', using 1", speedup);
+		}
 	}
 
 	int rt_interval_us = int(roundf(sim_interval_us / speed_factor));
